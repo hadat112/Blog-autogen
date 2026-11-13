@@ -2,7 +2,7 @@
 
 Ngày: 2026-11-14
 
-Trạng thái: Thiết kế hội thoại đã được người dùng duyệt; bản spec này chờ người dùng đọc lại trước khi lập kế hoạch triển khai.
+Trạng thái: Thiết kế và bản spec đã được người dùng duyệt trong hội thoại ngày 2026-11-14; sẵn sàng lập kế hoạch triển khai.
 
 ## 1. Mục tiêu và phạm vi
 
