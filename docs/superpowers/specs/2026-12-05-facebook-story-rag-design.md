@@ -1,25 +1,70 @@
-# RAG cho sáng tác truyện Facebook
+# Story Studio — đặc tả sản phẩm và kiến trúc
 
-## Mục tiêu
+**Trạng thái:** thiết kế v1 để triển khai. **Điểm vào:** mục Story Studio trong dashboard, tại `/story-studio`. [Sơ đồ thành phần và tech stack](facebook-story-rag-architecture.html) · [Kế hoạch triển khai](../plans/2026-12-05-facebook-story-rag.md)
 
-Xây module thử nghiệm chạy độc lập trong repo story-autogen. Độc giả mục tiêu là người lớn tuổi đọc truyện trên Facebook. Bản thử nghiệm đánh giá khả năng viết câu đầu khiến người đọc muốn đọc tiếp, giải đáp thỏa đáng điều câu đầu gợi ra và xây dựng cốt truyện độc lập với các bài nguồn.
+## 1. Sản phẩm và phạm vi
 
-## Dữ liệu nghiên cứu
+Người viết nhập một ý tưởng và nhận một truyện nguyên bản cho độc giả lớn tuổi trên Facebook. Câu mở phải gợi được một câu hỏi cụ thể, cốt truyện dẫn đến lời giải hợp lý. Người viết quyết định duyệt hoặc yêu cầu sửa ngay trên web. Đầu ra v1 là bản nháp được duyệt và kết quả đánh giá. Đăng bài, dịch truyện nguồn và đo hành vi người đọc trên Facebook nằm ngoài phạm vi.
 
-Tại thời điểm khảo sát, SQLite chứa 132 bài, trong đó 131 bài có nội dung và 130 bài có dữ liệu cấu trúc. Mẫu đọc gồm tiêu đề, đoạn đầu và trường hook của 18 bài. Ba thủ pháp ban đầu là phá vỡ một thói quen lâu năm, đặt cạnh nhau hai sự kiện có vẻ mâu thuẫn và để người thân nhận ra một chi tiết khác thường. Đây là giả thuyết biên tập. Mẫu chưa cung cấp bằng chứng về tỷ lệ giữ chân độc giả.
+Kho đã khảo sát có 132 bài, 131 bài có nội dung, 130 bài có cấu trúc. Mẫu 18 bài gợi ý ba kỹ thuật ban đầu: phá lệ sau thời gian dài, đặt hai sự kiện mâu thuẫn cạnh nhau và dùng chi tiết chỉ người thân mới nhận ra. Đây là giả thuyết để thử trên độc giả mục tiêu. Dữ liệu hiện có chưa chứng minh mức tăng tương tác hoặc cho phép dự đoán quyết định bản quyền của nền tảng.
 
-## Luồng dữ liệu và ranh giới
+## 2. Trải nghiệm trên web
 
-1. Bộ phân tích đọc tiêu đề, đoạn mở, cấu trúc và lời giải từ kho SQLite. Nó ghi rõ phần quan sát đến từ tiêu đề hay thân bài. Khi nội dung bắt đầu ở phần sau hoặc thiếu lời giải, nó chỉ sử dụng phần có căn cứ.
-2. Bộ tổng hợp rút thủ pháp chung từ nhiều bài. Mỗi mục mô tả cách gây tò mò, câu hỏi mà người đọc hình thành và cách tác giả có thể giải đáp. Mục lưu ID nguồn để kiểm tra. Câu thoại, tên nhân vật và chuỗi biến cố đặc trưng của từng nguồn được loại khỏi nội dung cấp cho agent viết.
-3. Chỉ mục vector chứa embedding của mô tả thủ pháp. SQLite giữ dữ liệu gốc để có thể tạo lại chỉ mục. Mỗi lần dựng chỉ mục tạo một phiên bản riêng và chỉ chuyển sang dùng sau khi dựng thành công.
-4. Agent nhận ý tưởng, truy xuất thủ pháp phù hợp, tự xây nhân vật, tình huống và lời giải. Agent viết ba câu mở cho cùng dàn ý, chọn câu gợi được câu hỏi cụ thể nhất rồi hoàn thiện bản nháp. Khi thiếu kết quả truy xuất, lượt thử ghi nhận tình trạng đó để phân biệt lỗi tìm kiếm với lỗi sáng tác.
-5. Sau khi viết, bộ đối chiếu tìm bài nguồn gần nhất bằng tiêu đề và tóm tắt cấu trúc trong kho. Với quy mô thử nghiệm, có thể so trực tiếp với toàn bộ tập tóm tắt. Người duyệt xem tình huống mở, chuỗi biến cố và cú kết của các bài gần nhất. Nếu cả ba cùng bám theo một nguồn, bản nháp quay lại bước dựng cốt truyện. Điểm gần nhau dùng để chọn bài cần đọc đối chiếu.
+| Tình huống | Hành vi cần giao |
+|---|---|
+| Vào Studio lần đầu | Xem trạng thái chỉ mục và cấu hình AI/embedding. Có thao tác lập chỉ mục, chọn tài khoản và thử lại ngay trên web. |
+| Bắt đầu | Nhập ý tưởng, ngôn ngữ và độ dài mục tiêu theo từ. Gửi một lần tạo một run. Khi mất mạng, gửi lại cùng mã yêu cầu sẽ mở run cũ. |
+| Đang chạy | Hiển thị bước hiện tại do API trả về và lịch sử gần nhất. Tải lại trang hoặc mở lại run từ lịch sử tiếp tục đúng trạng thái. |
+| Chờ duyệt | Desktop đặt bản nháp ở giữa, QA và nguồn tham chiếu bên cạnh. Trên điện thoại đọc truyện trước QA. Xem được đoạn bị đánh dấu, lý do, nguồn đối chiếu và các bản sửa. |
+| Quyết định | Duyệt đúng phiên bản đang đọc hoặc yêu cầu sửa với ghi chú. Hai tab duyệt đồng thời chỉ sinh một quyết định hợp lệ. Tab đọc phiên bản cũ được mời tải lại. |
+| Điều tra | Mở chi tiết token, model, thời gian và trace theo run. Dữ liệu kỹ thuật thu gọn khi đọc truyện. |
 
-## Thử nghiệm và quyết định tích hợp
+## 3. Thành phần và kho dữ liệu
 
-Dùng cùng 10 ý tưởng, ngôn ngữ, model và yêu cầu độ dài cho hai nhánh. Nhánh đối chứng dùng cách chọn pattern hiện tại, nhánh thử nghiệm dùng truy xuất thủ pháp. Lớp chạy thử truyền cùng ý tưởng vào cả hai nhánh. Ghi lại ý tưởng, thủ pháp được chọn, ba phương án hook của nhánh RAG và bản nháp cuối để truy nguyên kết quả.
+Dashboard React/TypeScript dùng TanStack Query gọi FastAPI hiện tại. API ghi yêu cầu bền vững vào SQLite và trả run_id. Worker LangGraph Python 3.11 trong cùng repo nhận công việc từ DB. Thiết kế chọn worker riêng để giữ khả năng khởi động backend Python 3.9. Bộ khởi chạy phát triển quản lý cả hai tiến trình. Mốc v1 là chạy local trên máy phát triển.
 
-Ẩn tên nhánh và đảo thứ tự hai bản trong từng cặp. Người duyệt đọc riêng câu đầu để chọn bản muốn đọc tiếp, sau đó đọc toàn truyện để chọn bản giải đáp tốt hơn. Cho phép chấm hòa. Cuối cùng đối chiếu từng bản với kho nguồn và ghi nhận các trường hợp phải dựng lại cốt truyện. Báo cáo số thắng, hòa, thua cho từng tiêu chí và số bản phải viết lại của mỗi nhánh.
+| Thành phần | Trách nhiệm và dữ liệu |
+|---|---|
+| Pipeline lập chỉ mục | Đọc Articles qua SQLAlchemy. Phân biệt tiêu đề, mở đầu thực, đoạn giữa và lời giải. Gắn bằng chứng hoặc đánh dấu thiếu. Nhóm bản dịch/đăng lại trước khi tổng hợp. Lưu phương pháp gây tò mò, câu hỏi, dạng lời giải và ID nhóm nguồn. |
+| Chỉ mục | SQLite lưu vector float32 chuẩn hóa, model, chiều, ID và phiên bản. Hai tập riêng cho thủ pháp và tóm tắt nguồn. Kiểm tra đủ hai tập rồi chuyển con trỏ active trong một transaction. Run giữ phiên bản tại thời điểm tạo. |
+| Retriever | Dùng cùng embedding model đa ngôn ngữ với chỉ mục, tính cosine chính xác bằng NumPy. Trả tối đa 3 thủ pháp khác nhau và ghi ID/điểm để truy vết. Khi index hợp lệ nhưng không có thủ pháp dùng được, chuyển lỗi có thể xử lý về Studio. |
+| Writer | Nhận brief và thủ pháp trừu tượng. Tự dựng nhân vật, biến cố, lời giải, viết 3 hook ngắn cho một dàn ý rồi chọn một hook để viết trọn một bản. Writer không nhận nguyên văn các nguồn. |
+| Đối chiếu và QA | Tìm nguồn gần bản nháp theo tiêu đề/tóm tắt cấu trúc. QA lượt 1 chỉ đọc phần mở và ghi câu hỏi mà nó gợi ra. Lượt 2 đọc toàn bản, câu hỏi đó và tối đa 2 tóm tắt nguồn. Chỉ mở đoạn bằng chứng khi cần. Kiểm tra quan hệ, thời gian, lời giải và sự trùng lặp ở phần mở, chuỗi biến cố, kết. |
+| LangGraph và duyệt | State giữ run_id, phiên bản artifact, bước, số lần sửa và quyết định. QA trả tối đa 3 lỗi có vị trí. Sửa đoạn đối với lỗi cục bộ, dựng lại tiền đề nếu ba phần cùng bám nguồn. Tối đa 1 lượt sửa tự động mỗi run. Sau đó đối chiếu và QA lại, chuyển người duyệt cả khi còn bất đồng. Yêu cầu sửa chủ động của người dùng tạo revision và giữ lịch sử. |
 
-Kết quả dùng để quyết định có thử nghiệm tiếp trên trang hay chỉnh lại bước phân tích, truy xuất hoặc sáng tác. Phạm vi lần này kết thúc ở bản nháp được duyệt và báo cáo so sánh. Việc xuất bản và đo hành vi thực tế trên Facebook thuộc giai đoạn sau.
+Lưu checkpoint LangGraph bằng SQLite saver riêng. Node chờ duyệt dùng interrupt, resume cùng thread_id. SQLite nghiệp vụ là nguồn trạng thái hiển thị, quyết định, phiên bản bản nháp và audit. Phoenix có DB riêng. Cân nhắc PostgreSQL + pgvector khi có worker nhiều máy, tranh chấp ghi hoặc độ trễ quét vector vượt ngân sách đo thực tế.
+
+## 4. Hợp đồng và phục hồi
+
+Prefix API là `/api/story-studio`. Bảng dưới xác định các thao tác bắt buộc. Mọi POST tạo việc hoặc quyết định mang request_id. Cùng ID và payload trả lại kết quả cũ, cùng ID khác payload trả 409.
+
+| Endpoint | Dữ liệu và kết quả |
+|---|---|
+| GET /status, PUT /settings | Trạng thái worker, index, cấu hình tài khoản/model. Ghi tham chiếu tài khoản AI và model embedding, hỗ trợ kiểm tra provider từ UI. |
+| POST /index-builds, GET /index-builds/{id} | Khởi tạo, xem tiến độ và lý do bỏ qua nguồn. Lỗi build giữ nguyên phiên bản đang phục vụ. |
+| POST /runs | brief, language, target_words, request_id. Trả 202 với id, status, index_version. Đầu vào trống/độ dài không dương trả 422. Thiếu chỉ mục hoặc worker chưa sẵn sàng trả 409/503 kèm cách khôi phục. |
+| GET /runs, GET /runs/{id} | Lịch sử phân trang; chi tiết gồm step, status, draft_version, bản nháp, QA, số liệu và lịch sử revision. |
+| POST /runs/{id}/retry | Lên lịch lại bước lỗi có thể phục hồi; bảo toàn các kết quả đã lưu. |
+| POST /runs/{id}/reviews | request_id, draft_version, decision (approve hoặc revise), note bắt buộc với revise. Kiểm tra phiên bản và trạng thái trong cùng transaction. |
+
+Run đi qua queued → running → awaiting_review → approved; revise đưa về queued. Lỗi chuyển failed với mã lỗi và khả năng retry. Worker claim có lease hết hạn và khóa cập nhật để hai worker không ghi chồng. Ghi version artifact, chuyển trạng thái và audit nguyên tử. Khi resume, đọc kết quả đã lưu theo khóa logic trước khi gọi lại provider. Nếu mất tiến trình sau khi đã gửi request nhưng trước khi nhận/lưu usage, đánh dấu attempt chưa biết kết quả và yêu cầu retry rõ ràng. Mỗi lần gọi lại có attempt riêng.
+
+## 5. Token, quan sát và audit
+
+Orchestrator truyền ID và chỉ nạp nội dung cần cho từng node. Ngân sách thử nghiệm cho dàn ý là 150–250 token, QA hook tối đa 80 và QA toàn truyện tối đa 300 token. Với thân truyện, hiệu chỉnh giới hạn theo ngôn ngữ và độ dài người dùng yêu cầu. Nếu output bị cắt hoặc JSON sai, ghi lỗi bước, giữ nguyên bản hợp lệ trước đó.
+
+Tất cả module, từ index, embedding, retrieval, graph, model, QA tới review và bộ chạy thử dùng log JSON qua Python logging. Một trace OpenTelemetry cho mỗi lượt build/generation, một span cho mỗi bước và mỗi lần gọi provider. Xuất OTLP tới Phoenix local. Liên kết review về sau bằng run_id và version. Log theo danh sách trường cho phép gồm timestamp UTC, module, event, level, run_id, trace_id, span_id, attempt và mã lỗi đã lọc. Xoay vòng file log. Timeout của exporter không làm hỏng run.
+
+Audit chỉ ghi thêm, cùng transaction với quyết định nghiệp vụ. Lưu actor, operation_id, event_id, attempt, thời gian, nguyên nhân, phiên bản nguồn/index/model/prompt/rubric, ID thủ pháp và nguồn, phiên bản bản nháp, usage in/out hoặc unknown. Nội dung gốc và bản nháp đọc từ kho có phiên bản. Không xuất secret, prompt hay toàn văn ra log/trace, kể cả stdout/stderr của client và nhánh đối chứng. Audit local dựa vào quyền truy cập file của hệ điều hành.
+
+## 6. Điều kiện nghiệm thu
+
+1. Từ một brief trên web tạo được bản nháp đúng ngôn ngữ, mở lại sau restart, duyệt hoặc sửa đúng version; kiểm tra cả desktop và mobile.
+2. Dùng SQLite tạm, provider giả và span exporter trong bộ nhớ kiểm chứng luồng duyệt ngay, QA sửa một lần, thiếu index, index build lỗi, truy xuất rỗng, timeout, submit trùng, hai tab duyệt, audit rollback và Phoenix offline.
+3. Đối chiếu số lần gọi provider với audit kể cả retry. Báo median/max latency, lỗi theo module, token vào/ra, coverage usage, tỷ lệ retrieval rỗng, sửa, duyệt ngay và tổng token mọi lượt trên số truyện được duyệt. Mẫu số 0 hiển thị chưa có kết quả. Đo overhead bật/tắt trace trên cùng workload.
+4. Gắn nhãn 10 brief đa ngôn ngữ trước khi sinh. Giữ các bản dịch cùng nhóm khi chia dữ liệu. Báo hit@3 và xem riêng trường hợp chỉ khớp chủ đề. Theo dõi sự lặp lại họ hook trong các bản được duyệt.
+5. Chạy 10 cặp cùng brief, model, ngôn ngữ, độ dài. Đối chứng dùng cách chọn pattern của StoryAgent hiện tại. Đảo thứ tự và ẩn nhánh khi chấm hook, sau đó chấm payoff và độc lập cốt truyện. Cho phép hòa. Ghi lỗi người đọc tự thấy trước khi mở nhận xét QA để xác định lỗi bắt đúng, bỏ sót và sửa oan. Báo thắng/hòa/thua, số bản viết lại và token theo nhánh. Kết quả pilot là căn cứ quyết định thử tiếp trên trang, không đặt ngưỡng tăng tương tác khi chưa có dữ liệu thực.
+
+### Tài liệu kỹ thuật
+
+[LangGraph interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) · [OpenTelemetry Python](https://opentelemetry.io/docs/languages/python/instrumentation/) · [Phoenix](https://github.com/Arize-ai/phoenix) · [SQLite](https://www.sqlite.org/whentouse.html) · [pgvector](https://github.com/pgvector/pgvector)
