@@ -184,3 +184,66 @@ class WorkflowRecovery(Base):
     artifacts = Column(JSON, nullable=False, default=dict)
     revision = Column(Integer, nullable=False, default=0)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class StudioRun(Base):
+    __tablename__ = "studio_runs"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    request_id = Column(String, nullable=False, unique=True)
+    payload = Column(JSON, nullable=False)
+    index_version = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="queued", index=True)
+    step = Column(String, nullable=False, default="queued")
+    draft_version = Column(Integer, nullable=False, default=0)
+    artifacts = Column(JSON, nullable=False, default=dict)
+    error = Column(Text)
+    lease_owner = Column(String)
+    lease_until = Column(DateTime)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class StudioRevision(Base):
+    __tablename__ = "studio_revisions"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    run_id = Column(String, ForeignKey("studio_runs.id"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    content = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (Index("ux_studio_revision", "run_id", "version", unique=True),)
+
+
+class StudioAudit(Base):
+    __tablename__ = "studio_audit"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    run_id = Column(String, nullable=False, index=True)
+    operation_id = Column(String, nullable=False, unique=True)
+    event = Column(String, nullable=False)
+    actor = Column(String, nullable=False, default="system")
+    data = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class StudioIndex(Base):
+    __tablename__ = "studio_indexes"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    status = Column(String, nullable=False, default="queued")
+    settings = Column(JSON, nullable=False)
+    entries = Column(JSON, nullable=False, default=list)
+    source_entries = Column(JSON, nullable=False, default=list)
+    error = Column(Text)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class StudioAttempt(Base):
+    __tablename__ = "studio_attempts"
+    id = Column(String, primary_key=True, default=generate_uuid)
+    run_id = Column(String, nullable=False, index=True)
+    operation_id = Column(String, nullable=False)
+    step = Column(String, nullable=False)
+    model = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="started")
+    usage = Column(JSON)
+    duration_ms = Column(Integer)
+    error = Column(Text)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)

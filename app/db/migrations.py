@@ -23,6 +23,7 @@ MIGRATIONS = (
     (10, "add article enrichment records"),
     (11, "add text story composition records"),
     (12, "add durable article workflow recovery"),
+    (13, "add Story Studio workflow tables"),
 )
 
 
@@ -217,6 +218,14 @@ def _migration_12(connection):
     ))
 
 
+def _migration_13(connection):
+    from app.db.models import (
+        StudioRun, StudioRevision, StudioAudit, StudioIndex, StudioAttempt,
+    )
+    for model in (StudioRun, StudioRevision, StudioAudit, StudioIndex, StudioAttempt):
+        model.__table__.create(bind=connection, checkfirst=True)
+
+
 MIGRATION_FUNCTIONS = {
     1: _migration_1,
     2: _migration_2,
@@ -230,6 +239,7 @@ MIGRATION_FUNCTIONS = {
     10: _migration_10,
     11: _migration_11,
     12: _migration_12,
+    13: _migration_13,
 }
 
 
