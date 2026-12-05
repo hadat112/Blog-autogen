@@ -1,0 +1,242 @@
+"""Browser-facing Studio operations."""
+import os
+from datetime import datetime
+from typing import Literal
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, defer
+from app.db.session import get_db
+from app.db.models import Account, AppSetting, StudioRun, StudioIndex, StudioAttempt, StudioAudit
+from app.services.story_studio_store import StudioStore, Conflict
+
+router = APIRouter(prefix="/api/story-studio", tags=["story-studio"])
+
+
+class Settings(BaseModel):
+    account_id: str
+    embedding_model: str = Field(min_length=1, max_length=200)
+
+
+class Request(BaseModel):
+    request_id: str = Field(min_length=1, max_length=100)
+
+
+class Start(Request):
+    brief: str = Field(min_length=1, max_length=10000)
+    language: str = Field(min_length=1, max_length=80)
+    target_words: int = Field(gt=0, le=10000)
+
+
+class Review(Request):
+    draft_version: int = Field(gt=0)
+    decision: Literal["approve", "revise"]
+    note: str = Field(default="", max_length=10000)
+
+
+def setting(db, key):
+    row = db.get(AppSetting, key)
+    return row.value if row else {}
+
+
+def serialize(run):
+    return {"id": run.id, "status": run.status, "step": run.step,
+            "draft_version": run.draft_version, "payload": run.payload,
+            "index_version": run.index_version, "error": run.error,
+            "created_at": run.created_at}
+
+
+@router.get("/status")
+def status(db: Session = Depends(get_db)):
+    latest = db.execute(select(StudioIndex.id, StudioIndex.status, StudioIndex.error, StudioIndex.settings["coverage"].label("coverage")).order_by(StudioIndex.created_at.desc())).first()
+    return {"trace_ui_url": os.getenv("STUDIO_TRACE_UI_URL"),
+            "settings": setting(db, "studio_settings"),
+            "active_index_version": setting(db, "studio_active_index").get("id"),
+            "worker": setting(db, "studio_worker"),
+            "latest_build": {"id": latest.id, "status": latest.status, "error": latest.error, "coverage": latest.coverage or {}} if latest else None}
+
+
+@router.put("/settings")
+def settings(body: Settings, db: Session = Depends(get_db)):
+    account = db.get(Account, body.account_id)
+    if not account or account.type != "ai":
+        raise HTTPException(422, "Choose an AI account")
+    row = db.get(AppSetting, "studio_settings")
+    if row:
+        row.value = body.model_dump()
+    else:
+        db.add(AppSetting(key="studio_settings", value=body.model_dump()))
+    db.commit()
+    return body
+
+
+@router.post("/index-builds", status_code=202)
+def build(body: Request, db: Session = Depends(get_db)):
+    row = db.get(StudioIndex, body.request_id)
+    if not row:
+        config = setting(db, "studio_settings")
+        if not config.get("account_id") or not config.get("embedding_model"):
+            raise HTTPException(409, "Configure AI account and embedding model first")
+        row = StudioIndex(id=body.request_id, settings=config)
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            row = db.get(StudioIndex, body.request_id)
+            if row is None:
+                raise
+    return {"id": row.id, "status": row.status}
+
+
+@router.get("/index-builds/{index_id}")
+def get_build(index_id: str, db: Session = Depends(get_db)):
+    row = db.get(StudioIndex, index_id)
+    if not row:
+        raise HTTPException(404, "Build not found")
+    return {"id": row.id, "status": row.status, "error": row.error, "entries": len(row.entries)}
+
+
+@router.post("/runs", status_code=202)
+def start(body: Start, db: Session = Depends(get_db)):
+    if not body.brief.strip() or not body.language.strip():
+        raise HTTPException(422, "Idea and language are required")
+    existing = db.scalar(select(StudioRun).where(StudioRun.request_id == body.request_id))
+    if not existing:
+        heartbeat = setting(db, "studio_worker").get("heartbeat")
+        try:
+            ready = heartbeat and (datetime.utcnow() - datetime.fromisoformat(heartbeat)).total_seconds() < 30
+        except (ValueError, TypeError):
+            ready = False
+        if not ready:
+            raise HTTPException(503, "Studio worker is offline. Restart the application to resume.")
+    index = setting(db, "studio_active_index").get("id")
+    if not index:
+        raise HTTPException(409, "Build a narrative index first")
+    try:
+        run = StudioStore(db).create_run(body.request_id, body.model_dump(exclude={"request_id"}), index)
+    except Conflict as exc:
+        raise HTTPException(409, str(exc))
+    return serialize(run)
+
+
+@router.get("/runs")
+def list_runs(page: int = Query(1, ge=1), db: Session = Depends(get_db)):
+    return [serialize(r) for r in db.scalars(select(StudioRun).options(defer(StudioRun.artifacts)).order_by(
+        StudioRun.created_at.desc()).offset((page - 1) * 20).limit(20))]
+
+
+@router.get("/runs/{run_id}")
+def detail(run_id: str, db: Session = Depends(get_db)):
+    store = StudioStore(db)
+    try:
+        run = store.get_run(run_id)
+    except LookupError:
+        raise HTTPException(404, "Run not found")
+    attempts = db.scalars(select(StudioAttempt).where(StudioAttempt.run_id == run_id)).all()
+    usage = {
+        "calls": len(attempts),
+        "input_tokens": sum((a.usage or {}).get("prompt_tokens", (a.usage or {}).get("input_tokens", 0)) for a in attempts),
+        "output_tokens": sum((a.usage or {}).get("completion_tokens", (a.usage or {}).get("output_tokens", 0)) for a in attempts),
+        "unknown_calls": sum(a.usage is None for a in attempts),
+    }
+    qa_history = []
+    for key, artifact in (run.artifacts or {}).items():
+        parts = key.split(":")
+        if len(parts) == 3 and parts[1] == "story_qa" and isinstance(artifact, dict):
+            qa_history.append({"revision": int(parts[0]) + 1, "iteration": int(parts[2]),
+                               "qa": artifact.get("qa", {})})
+    qa_history.sort(key=lambda item: (item["revision"], item["iteration"]))
+    return {**serialize(run), "usage": usage, "qa_history": qa_history,
+            "versions": (run.artifacts or {}).get("_versions", {}),
+            "revisions": [{"version": r.version, "content": r.content} for r in store.revisions(run_id)],
+            "attempts": [{"id": a.id, "step": a.step, "model": a.model, "status": a.status,
+                          "usage": a.usage, "duration_ms": a.duration_ms} for a in attempts],
+            "audit": [{"event": a.event, "data": a.data, "actor": a.actor, "created_at": a.created_at}
+                      for a in db.scalars(select(StudioAudit).where(StudioAudit.run_id == run_id)
+                                          .order_by(StudioAudit.created_at))]}
+
+
+@router.post("/runs/{run_id}/reviews")
+def review(run_id: str, body: Review, db: Session = Depends(get_db)):
+    try:
+        result = StudioStore(db).review(run_id, body.draft_version, body.decision, body.note, body.request_id)
+        from studio_worker.runner import sync_review_decisions
+        sync_review_decisions(db, run_id)
+        return serialize(result)
+    except LookupError:
+        raise HTTPException(404, "Run not found")
+    except Conflict as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/runs/{run_id}/retry")
+def retry(run_id: str, body: Request, db: Session = Depends(get_db)):
+    store = StudioStore(db)
+    try:
+        run = store.get_run(run_id)
+    except LookupError:
+        raise HTTPException(404, "Run not found")
+    previous = db.scalar(select(StudioAudit).where(StudioAudit.operation_id == f"retry:{body.request_id}"))
+    if previous:
+        if previous.run_id != run_id:
+            raise HTTPException(409, "Request ID already used")
+        return serialize(run)
+    if run.status != "failed":
+        raise HTTPException(409, "Only failed runs can be retried")
+    changed = db.execute(update(StudioRun).where(
+        StudioRun.id == run_id, StudioRun.status == "failed"
+    ).values(status="queued", error=None)).rowcount
+    if changed != 1:
+        db.rollback()
+        prior = db.scalar(select(StudioAudit).where(StudioAudit.operation_id == f"retry:{body.request_id}"))
+        if prior and prior.run_id == run_id:
+            return serialize(store.get_run(run_id))
+        raise HTTPException(409, "Run has already resumed")
+    store._audit(run_id, f"retry:{body.request_id}", "retry", {}, "user")
+    db.commit()
+    return serialize(run)
+
+
+@router.post("/settings/test")
+def test_settings(body: Settings, db: Session = Depends(get_db)):
+    from studio_worker.providers import StudioProvider
+    try:
+        vectors = StudioProvider(db, body.account_id, "settings-test").embed(
+            ["A familiar routine changes"], body.embedding_model
+        )
+    except Exception:
+        raise HTTPException(502, "Embedding check failed. Verify the account endpoint, key and model.")
+    return {"ok": True, "dimensions": len(vectors[0])}
+
+
+@router.post("/index-builds/{index_id}/retry")
+def retry_build(index_id: str, body: Request, db: Session = Depends(get_db)):
+    row = db.get(StudioIndex, index_id)
+    if not row:
+        raise HTTPException(404, "Build not found")
+    operation_id = "index-retry:" + body.request_id
+    previous = db.scalar(select(StudioAudit).where(StudioAudit.operation_id == operation_id))
+    if previous:
+        if previous.run_id != index_id:
+            raise HTTPException(409, "Request ID already used")
+        return {"id": row.id, "status": row.status}
+    config = setting(db, "studio_settings")
+    if not config.get("account_id") or not config.get("embedding_model"):
+        raise HTTPException(409, "Configure the AI account and embedding model first")
+    updated = db.execute(update(StudioIndex).where(
+        StudioIndex.id == index_id, StudioIndex.status == "failed"
+    ).values(status="queued", error=None, settings={**row.settings, **config})).rowcount
+    if updated != 1:
+        db.rollback()
+        prior = db.scalar(select(StudioAudit).where(StudioAudit.operation_id == operation_id))
+        if prior and prior.run_id == index_id:
+            current = db.get(StudioIndex, index_id)
+            return {"id": current.id, "status": current.status}
+        raise HTTPException(409, "Only a failed build can be retried")
+    StudioStore(db)._audit(index_id, operation_id, "index_retry", config, actor="user")
+    db.commit()
+    return {"id": index_id, "status": "queued"}

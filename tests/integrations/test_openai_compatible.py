@@ -61,3 +61,14 @@ def test_chat_with_meta_retains_finish_reason_usage_and_model():
     outcome = client.chat_with_meta([{"role": "user", "content": "Tell a story"}])
     assert (outcome.content, outcome.model, outcome.finish_reason) == ("Partial story", "actual", "length")
     assert outcome.usage == {"completion_tokens": 7}
+
+
+@responses.activate
+def test_chat_with_meta_applies_optional_output_budget():
+    client = OpenAICompatibleAIClient(api_key="test", text_model="custom-model", image_model="image", base_url="http://test/v1")
+    responses.add(responses.POST, "http://test/v1/chat/completions", json={
+        "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+    })
+    client.chat_with_meta([{"role": "user", "content": "short"}], max_output_tokens=80)
+    import json
+    assert json.loads(responses.calls[0].request.body)["max_tokens"] == 80

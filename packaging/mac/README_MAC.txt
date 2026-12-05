@@ -7,7 +7,7 @@ Requirements
 ------------
 
 - macOS
-- Python 3.9 or newer
+- Python 3.11.x
 - Internet access for the first installation (PyPI downloads)
 - A web browser
 
@@ -17,7 +17,7 @@ Install from Finder
 1. Unzip the versioned StoryAutogen-Mac-v<MAJOR.MINOR.PATCH>.zip. Do not move the
    individual files out of the extracted StoryAutogen-Mac-v<MAJOR.MINOR.PATCH>
    folder.
-2. Install Python 3.9+ from https://www.python.org/downloads/macos/ if needed.
+2. Install Python 3.11.x from https://www.python.org/downloads/macos/ if needed.
 3. In Finder, right-click install_mac.command and choose Open.
 4. If macOS asks for confirmation, choose Open again.
 5. Wait until the installer says "Install complete". It creates or reuses the

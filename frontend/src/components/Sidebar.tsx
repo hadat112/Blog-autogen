@@ -16,6 +16,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, setIsOpen, isCollapsed = fals
       { id: 'dashboard', path: '/dashboard', label: 'Dashboard', icon: <LayoutDashboard size={20} /> },
     ] },
     { label: 'Content workflows', items: [
+      { id: 'story-studio', path: '/story-studio', label: 'Story Studio', icon: <Sparkles size={20} /> },
       { id: 'generate-story', path: '/generate-story', label: 'Generate Story', icon: <Sparkles size={20} /> },
       { id: 'text-story', path: '/text-story', label: 'Text Story', icon: <Sparkles size={20} /> },
       { id: 'model-benchmark', path: '/model-benchmark', label: 'Model Benchmark', icon: <Timer size={20} /> },

@@ -50,8 +50,8 @@ def wait_for_http(url: str, process: subprocess.Popen[bytes], timeout: float = 3
 
 
 def main() -> int:
-    if sys.version_info < (3, 9):
-        print("Python 3.9 or newer is required.", file=sys.stderr)
+    if sys.version_info[:2] != (3, 11):
+        print("Python 3.11.x is required.", file=sys.stderr)
         return 1
 
     temp_dir = Path(tempfile.mkdtemp(prefix="story-autogen-smoke-"))

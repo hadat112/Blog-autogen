@@ -2,7 +2,7 @@ STORY AUTOGEN - WINDOWS QUICK START
 
 For first-time setup:
 
-1. Install Python 3.9 or newer from:
+1. Install Python 3.11.x from:
    https://www.python.org/downloads/
 
    Important: tick "Add Python to PATH" during installation.

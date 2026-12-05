@@ -14,7 +14,7 @@ pnpm --version
 
 Required:
 
-- Python 3.9+
+- Python 3.11.x
 - Node 20.19+ or 22.12+
 - pnpm
 
@@ -61,7 +61,7 @@ Send this zip to Mac users.
 User requirements:
 
 - Windows 10 or Windows 11
-- Python 3.9+
+- Python 3.11.x
 - Internet connection for first install
 - Browser
 
@@ -78,7 +78,7 @@ Steps:
 User requirements:
 
 - macOS
-- Python 3.9+
+- Python 3.11.x
 - Internet connection for first install
 - Browser
 

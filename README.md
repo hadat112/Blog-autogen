@@ -1,6 +1,6 @@
 # Blog Autogen
 
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11.x](https://img.shields.io/badge/python-3.11.x-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100.0+-009688.svg)](https://fastapi.tiangolo.com/)
 [![React 19](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -126,7 +126,7 @@ graph TD
 ## 📦 Getting Started
 
 ### Prerequisites
-- **Python:** 3.9 or higher
+- **Python:** 3.11.x
 - **uv:** Python package and environment manager for development
 - **Node.js:** 20.19+ or 22.12+ for development/building the Web UI
 - **API Keys:** An OpenAI-compatible AI provider, plus any publishing integrations you plan to use.
@@ -178,7 +178,7 @@ They should:
 Requirements on the user's Windows machine:
 
 - Windows 10 or Windows 11.
-- Python 3.9+.
+- Python 3.11.x.
 - Browser.
 - Internet connection for first install.
 
@@ -201,7 +201,7 @@ They should:
 Requirements on the user's Mac:
 
 - macOS.
-- Python 3.9+.
+- Python 3.11.x.
 - Browser.
 - Internet connection for first install.
 
@@ -330,7 +330,7 @@ http://127.0.0.1:8000
 
 ### 4. Windows Cannot Find Python
 - **Cause:** Python is missing or was installed without PATH.
-- **Fix:** Install Python 3.9+ and tick **Add Python to PATH**.
+- **Fix:** Install Python 3.11.x and tick **Add Python to PATH**.
 
 ### 5. macOS Blocks `.command` Files
 - **Cause:** Gatekeeper blocks downloaded command files.
@@ -398,3 +398,21 @@ pnpm test:e2e
 - Explicit output-token truncation is a failed generation stage, not a completed translation. Model output limits still apply independently of the source-character setting. No provider API credits or live publishing calls are required by the regression tests.
 
 Each AI account can optionally override **Maximum source characters per request** (1,000–50,000). Leave it blank to inherit Settings. Fresh runs use the account override; resumed runs keep the chunk size already stored in their recovery manifest. This field is independent of account concurrency and requires no additional database migration.
+
+## Story Studio
+
+Use **Story Studio** in the sidebar to configure an AI account and multilingual embedding model, build the narrative library, then create and review stories. The application launcher and development scripts start the durable worker. Python 3.11.x is used throughout the project.
+
+The reader shows QA findings, nearby source summaries, revision history, provider usage and audit events. Failed runs can resume saved steps.
+
+For a local trace viewer, start Phoenix in its own tool environment and pass its OTLP endpoint to the application.
+
+```sh
+PHOENIX_HOST=127.0.0.1 PHOENIX_PORT=6006 PHOENIX_WORKING_DIR="$PWD/var/phoenix" PHOENIX_ALLOW_EXTERNAL_RESOURCES=false uv tool run --python 3.11 --from arize-phoenix phoenix serve
+```
+
+```sh
+STUDIO_OTLP_ENDPOINT=http://127.0.0.1:6006/v1/traces STUDIO_TRACE_UI_URL=http://127.0.0.1:6006 uv run python packaging/app_launcher.py
+```
+
+Run backend checks with `uv run --extra dev pytest tests -q`. From `frontend`, run `pnpm exec tsc --noEmit`, `pnpm build` and `pnpm exec playwright test story-studio.spec.ts`.

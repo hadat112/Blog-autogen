@@ -1,0 +1,151 @@
+"""Provider calls with persistent attempts and OpenTelemetry spans."""
+import json
+import re
+import time
+import uuid
+
+import numpy as np
+import requests
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+
+from app.db.models import Account, StudioAttempt
+from app.domain.content_validation import parse_json_object
+from app.services.ai_client_factory import create_ai_client
+from app.services.account_service import DEFAULT_AI_BASE_URL
+from studio_worker.telemetry import event
+
+
+class StudioProvider:
+    def __init__(self, db, account_id, run_id, client=None):
+        self.db = db
+        self.account = db.get(Account, account_id)
+        if self.account is None or self.account.type != "ai":
+            raise ValueError("Choose an available AI account")
+        self.client = client or create_ai_client(self.account)
+        self.run_id = run_id
+
+    def generate(self, step, messages):
+        config = self.account.config or {}
+        selected_model = config.get("index_model") if step.startswith("index_") else None
+        selected_model = selected_model or config.get("text_model") or "configured"
+        if selected_model != "configured" and hasattr(self.client, "text_model"):
+            self.client.text_model = selected_model
+        attempt = StudioAttempt(
+            run_id=self.run_id, operation_id=str(uuid.uuid4()),
+            step=step, model=selected_model,
+        )
+        self.db.add(attempt)
+        self.db.commit()
+        started = time.monotonic()
+        with trace.get_tracer(__name__).start_as_current_span("model.call", record_exception=False, set_status_on_exception=False) as span:
+            span.set_attribute("studio.run_id", self.run_id)
+            span.set_attribute("studio.step", step)
+            span.set_attribute("openinference.span.kind", "LLM")
+            span.set_attribute("llm.model_name", selected_model)
+            try:
+                budget = {"qa_hook": 1024, "qa_story": 2048, "outline": 2048,
+                          "index_analysis": 2048, "summarize_draft": 2048, "index_synthesis": 8192}.get(step, 16000)
+                result = self.client.chat_with_meta(
+                    messages, max_output_tokens=budget,
+                    response_format={"type": "json_object"},
+                    **({"reasoning_effort": "none"} if "gemini" in attempt.model.lower() else {}),
+                )
+                attempt.usage = result.usage or None
+                if result.usage:
+                    span.set_attribute("llm.token_count.prompt", result.usage.get("prompt_tokens", 0))
+                    span.set_attribute("llm.token_count.completion", result.usage.get("completion_tokens", 0))
+                attempt.model = result.model
+                if result.finish_reason in {"length", "max_tokens"}:
+                    raise ValueError("AI response was cut off")
+                text = result.content.strip()
+                disclaimer = "This response is AI-generated, for reference only."
+                if text.endswith(disclaimer):
+                    text = text[:-len(disclaimer)].rstrip()
+                if text.startswith("{"):
+                    _, end = json.JSONDecoder().raw_decode(text)
+                    if text[end:].strip() == text[:end]:
+                        text = text[:end]
+                try:
+                    parsed = parse_json_object(text)
+                except ValueError:
+                    if step != "index_synthesis":
+                        raise
+                    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
+                    items = json.loads(fenced.group(1) if fenced else text)
+                    if not isinstance(items, list):
+                        raise ValueError("Synthesis must return a card object or array")
+                    parsed = {"cards": items}
+                if step == "index_synthesis" and "cards" not in parsed and "technique" in parsed:
+                    parsed = {"cards": [parsed]}
+                attempt.status = "completed"
+                return parsed
+            except Exception:
+                attempt.status = "failed"
+                attempt.error = "provider_or_output_error"
+                span.set_status(Status(StatusCode.ERROR, "provider_or_output_error"))
+                raise
+            finally:
+                attempt.duration_ms = int((time.monotonic() - started) * 1000)
+                self.db.commit()
+                event("model.call", run_id=self.run_id, step=step,
+                      attempt_id=attempt.id, status=attempt.status,
+                      duration_ms=attempt.duration_ms)
+
+    def embed(self, texts, model):
+        if not texts:
+            raise ValueError("At least one embedding input is required")
+        if len(texts) > 32:
+            vectors = []
+            for offset in range(0, len(texts), 32):
+                vectors.extend(self.embed(texts[offset:offset + 32], model))
+            if len({len(vector) for vector in vectors}) != 1:
+                raise ValueError("Embedding dimensions changed between batches")
+            return vectors
+        config = self.account.config or {}
+        attempt = StudioAttempt(run_id=self.run_id, operation_id=str(uuid.uuid4()),
+                                step="embedding", model=model)
+        self.db.add(attempt)
+        self.db.commit()
+        started = time.monotonic()
+        with trace.get_tracer(__name__).start_as_current_span("embedding.call", record_exception=False, set_status_on_exception=False) as span:
+            span.set_attribute("openinference.span.kind", "EMBEDDING")
+            span.set_attribute("studio.run_id", self.run_id)
+            span.set_attribute("embedding.model_name", model)
+            try:
+                response = requests.post(
+                    (config.get("base_url") or DEFAULT_AI_BASE_URL).rstrip("/") + "/embeddings",
+                    headers={"Authorization": "Bearer " + (config.get("api_key") or "")},
+                    json={"model": model, "input": texts}, timeout=120,
+                )
+                response.raise_for_status()
+                data = response.json()
+                attempt.usage = data.get("usage") or None
+                items = data["data"]
+                if any("index" in item for item in items):
+                    # Some Gemini bridges omit the zero index while retaining later indices.
+                    indexed = [
+                        {**item, "index": item.get("index", position)}
+                        for position, item in enumerate(items)
+                    ]
+                    if {item["index"] for item in indexed} != set(range(len(texts))):
+                        raise ValueError("Embedding indices do not match requested inputs")
+                    items = sorted(indexed, key=lambda item: item["index"])
+                vectors = np.asarray([item["embedding"] for item in items], dtype=np.float32)
+                if vectors.ndim != 2 or len(vectors) != len(texts) or not np.isfinite(vectors).all():
+                    raise ValueError("Embedding provider returned invalid vectors")
+                norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+                if np.any(norms == 0):
+                    raise ValueError("Embedding provider returned zero vectors")
+                attempt.status = "completed"
+                return (vectors / norms).tolist()
+            except Exception:
+                attempt.status = "failed"
+                attempt.error = "embedding_provider_error"
+                span.set_status(Status(StatusCode.ERROR, "embedding_provider_error"))
+                raise
+            finally:
+                attempt.duration_ms = int((time.monotonic() - started) * 1000)
+                self.db.commit()
+                event("embedding.call", run_id=self.run_id, attempt_id=attempt.id,
+                      status=attempt.status, duration_ms=attempt.duration_ms)

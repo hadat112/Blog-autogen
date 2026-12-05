@@ -28,7 +28,7 @@ if [ -e "$RELEASE_DIR" ] || [ -e "${RELEASE_DIR}.zip" ]; then
 fi
 mkdir -p "$RELEASE_DIR/frontend"
 
-cp -R app config "$RELEASE_DIR/"
+cp -R app studio_worker config "$RELEASE_DIR/"
 cp README.md prompts.txt pyproject.toml "$RELEASE_DIR/"
 cp packaging/windows/README_WINDOWS.txt packaging/windows/install_windows.bat packaging/windows/run.bat packaging/app_launcher.py "$RELEASE_DIR/"
 cp -R frontend/dist "$RELEASE_DIR/frontend/"

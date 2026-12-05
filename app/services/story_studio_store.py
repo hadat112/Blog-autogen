@@ -7,6 +7,10 @@ from sqlalchemy.exc import IntegrityError
 from app.db.models import StudioRun, StudioRevision, StudioAudit
 
 
+PROMPT_VERSION = "studio-v1"
+RUBRIC_VERSION = "studio-qa-v1"
+
+
 class Conflict(ValueError):
     pass
 
@@ -33,12 +37,16 @@ class StudioStore:
             if existing.payload != payload:
                 raise Conflict("Request ID already used with different input")
             return existing
-        run = StudioRun(request_id=request_id, payload=payload, index_version=index_version)
+        run = StudioRun(
+            request_id=request_id, payload=payload, index_version=index_version,
+            artifacts={"_versions": {"prompt": PROMPT_VERSION, "rubric": RUBRIC_VERSION}},
+        )
         try:
             self.db.add(run)
             self.db.flush()
             self._audit(run.id, f"create:{request_id}", "created", {
                 "index_version": index_version, "draft_version": 0,
+                "prompt_version": PROMPT_VERSION, "rubric_version": RUBRIC_VERSION,
             })
             self.db.commit()
         except IntegrityError:
@@ -89,6 +97,10 @@ class StudioStore:
                      step="approved" if decision == "approve" else "revision",
                      updated_at=datetime.utcnow()))
             if result.rowcount != 1:
+                self.db.rollback()
+                prior = self.db.scalar(select(StudioAudit).where(StudioAudit.operation_id == operation_id))
+                if prior and prior.run_id == run_id and prior.data == data:
+                    return self.get_run(run_id)
                 raise Conflict("Draft changed or has already been reviewed")
             self._audit(run_id, operation_id, "reviewed", data, actor="user")
             self.db.commit()

@@ -1,0 +1,128 @@
+import { test, expect } from '@playwright/test';
+
+for (const width of [1440, 390]) {
+  test('review a saved story at ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    let status = 'awaiting_review';
+    const content = { title: 'The unopened letter', story: 'Why did she keep the letter?\n\nIt was from her sister.',
+      qa: { status: 'pass', issues: [] }, hook_qa: { question: 'Why keep the letter?', issue: '' }, source_matches: [] };
+    const run = () => ({ id: 'r1', status, step: 'review', draft_version: 1,
+      payload: { brief: 'Two sisters', language: 'English', target_words: 900 },
+      revisions: [{ version: 1, content }], attempts: [], audit: [] });
+    await page.route('**/accounts', route => route.fulfill({ json: [] }));
+    await page.route('**/api/story-studio/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/status')) return route.fulfill({ json: { settings: {}, active_index_version: 'idx' } });
+      if (path.endsWith('/reviews')) { status = 'approved'; return route.fulfill({ json: run() }); }
+      if (path.endsWith('/runs')) return route.fulfill({ json: [run()] });
+      return route.fulfill({ json: run() });
+    });
+    await page.goto('/#/story-studio?run=r1');
+    await expect(page.getByRole('heading', { name: 'The unopened letter' })).toBeVisible();
+    await page.screenshot({ path: '/private/tmp/story-studio-' + width + '.png', fullPage: true });
+    await page.getByRole('button', { name: 'Approve draft' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'approved' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
+test('create a story and request a revision from the reader', async ({ page }) => {
+  let version = 1;
+  let created = false;
+  let revisionNote = '';
+  const run = () => ({
+    id: 'new-run', status: 'awaiting_review', step: 'review', draft_version: version,
+    payload: { brief: 'Two sisters reunite', language: 'English', target_words: 700 },
+    revisions: [{ version, content: { title: 'A warmer ending', story: 'The sisters met again.', qa: { status: 'pass', issues: [] } } }],
+  });
+  await page.route('**/accounts', route => route.fulfill({ json: [] }));
+  await page.route('**/api/story-studio/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { settings: {}, active_index_version: 'idx' } });
+    if (path.endsWith('/reviews')) {
+      revisionNote = request.postDataJSON().note;
+      expect(request.postDataJSON().draft_version).toBe(1);
+      version = 2;
+      return route.fulfill({ json: run() });
+    }
+    if (path.endsWith('/runs') && request.method() === 'POST') {
+      expect(request.postDataJSON().brief).toBe('Two sisters reunite');
+      created = true;
+      return route.fulfill({ status: 202, json: run() });
+    }
+    if (path.endsWith('/runs')) return route.fulfill({ json: created ? [run()] : [] });
+    return route.fulfill({ json: run() });
+  });
+  await page.goto('/#/story-studio');
+  await page.getByLabel('Story idea').fill('Two sisters reunite');
+  await page.getByLabel('Target words').fill('700');
+  await page.getByRole('button', { name: 'Write story', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'A warmer ending' })).toBeVisible();
+  await page.getByLabel('Revision note').fill('Make the ending warmer');
+  await page.getByRole('button', { name: 'Request revision' }).click();
+  await expect.poll(() => revisionNote).toBe('Make the ending warmer');
+});
+
+test('real provider workflow reaches an approved draft', async ({ page }) => {
+  test.skip(process.env.STUDIO_REAL_SMOKE !== '1', 'Requires the configured local app and real AI provider');
+  test.setTimeout(600000);
+  const savedRun = process.env.STUDIO_REAL_SMOKE_RUN;
+  await page.goto('http://127.0.0.1:8000/#/story-studio' + (savedRun ? '?run=' + savedRun : ''));
+  if (!savedRun) {
+  await page.getByLabel('Story idea').fill('A retired teacher sees her former pupil leaving an empty chair at a village gathering. Write an original warm mystery with a convincing explanation and a hopeful ending.');
+  await page.getByLabel('Target words').fill('700');
+  await page.getByRole('button', { name: 'Write story', exact: true }).click();
+  await expect(page).toHaveURL(/run=/);
+  }
+  let retries = 0;
+  await expect.poll(async () => {
+    if (await page.getByRole('button', { name: 'Approve draft' }).isVisible()) return true;
+    const retry = page.getByRole('button', { name: 'Retry saved run' });
+    if (await retry.isVisible()) {
+      if (retries >= 3) throw new Error('Real provider failed after three explicit retries');
+      await retry.click();
+      retries++;
+    }
+    return false;
+  }, { timeout: 480000, intervals: [2000] }).toBe(true);
+  await expect(page.locator('article')).toContainText(/.{100}/);
+  await page.screenshot({ path: '/private/tmp/story-studio-real-browser.png', fullPage: true });
+  await page.getByRole('button', { name: 'Approve draft' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'approved' })).toBeVisible();
+  const address = page.url();
+  await page.reload();
+  await expect(page.getByRole('status').filter({ hasText: 'approved' })).toBeVisible();
+  expect(page.url()).toBe(address);
+});
+
+test('correct embedding configuration and retry the failed build', async ({ page }) => {
+  let embedding = 'wrong-model';
+  let state = 'failed';
+  let retried = false;
+  await page.route('**/accounts', route => route.fulfill({ json: [{ id: 'ai', name: 'Studio AI', type: 'ai' }] }));
+  await page.route('**/api/story-studio/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/settings') && route.request().method() === 'PUT') {
+      embedding = route.request().postDataJSON().embedding_model;
+      return route.fulfill({ json: { account_id: 'ai', embedding_model: embedding } });
+    }
+    if (path.endsWith('/index-builds/failed-build/retry')) {
+      expect(embedding).toBe('correct-model');
+      expect(route.request().postDataJSON().request_id).toBeTruthy();
+      retried = true; state = 'queued';
+      return route.fulfill({ json: { id: 'failed-build', status: state } });
+    }
+    if (path.endsWith('/status')) return route.fulfill({ json: {
+      settings: { account_id: 'ai', embedding_model: embedding },
+      latest_build: { id: 'failed-build', status: state, error: state === 'failed' ? 'Choose a valid model' : null },
+    } });
+    if (path.endsWith('/runs')) return route.fulfill({ json: [] });
+    return route.fulfill({ status: 404, json: { detail: 'Unexpected request' } });
+  });
+  await page.goto('/#/story-studio');
+  await page.getByLabel('Multilingual embedding model').fill('correct-model');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await page.getByRole('button', { name: 'Retry index build' }).click();
+  await expect.poll(() => retried).toBe(true);
+});

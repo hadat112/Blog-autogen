@@ -6,34 +6,29 @@ title Install Story Autogen
 echo Story Autogen Windows installer
 echo.
 
-where py >nul 2>&1
-if not errorlevel 1 (
-  py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PYTHON=py -3"
-)
-if not defined PYTHON (
-  where python >nul 2>&1
-  if not errorlevel 1 (
-    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>&1
-    if not errorlevel 1 set "PYTHON=python"
+if exist ".venv\Scripts\python.exe" (
+  .venv\Scripts\python.exe -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))"
+  if errorlevel 1 (
+    echo Move the older .venv aside and rerun this installer.
+    goto :fail
   )
+  goto :install
+)
+set "PYTHON="
+py -3.11 -V >nul 2>&1
+if not errorlevel 1 set "PYTHON=py -3.11"
+if not defined PYTHON (
+  python -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))" >nul 2>&1
+  if not errorlevel 1 set "PYTHON=python"
 )
 if not defined PYTHON (
-  echo ERROR: Python 3.9 or newer was not found.
-  echo Install it from https://www.python.org/downloads/windows/
-  echo Enable "Add Python to PATH" and run this installer again.
-  pause
-  exit /b 1
+  echo Install Python 3.11.x from https://www.python.org/downloads/windows/
+  goto :fail
 )
+%PYTHON% -m venv .venv
+if errorlevel 1 goto :fail
 
-if not exist ".venv\Scripts\python.exe" (
-  echo Creating virtual environment...
-  %PYTHON% -m venv .venv
-  if errorlevel 1 goto :fail
-) else (
-  echo Reusing existing .venv...
-)
-
+:install
 echo Upgrading pip, setuptools, and wheel...
 .venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel
 if errorlevel 1 goto :fail

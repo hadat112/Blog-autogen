@@ -1,4 +1,5 @@
 import React from 'react';
+import StoryStudio from './pages/StoryStudio';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
 import Accounts from './pages/Accounts';
@@ -21,6 +22,7 @@ const App: React.FC = () => {
         <Route path="/pipelines" element={<Pipelines />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/rewrite" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/story-studio" element={<StoryStudio />} />
         <Route path="/generate-story" element={<GenerateStory />} />
         <Route path="/text-story" element={<TextStory />} />
         <Route path="/model-benchmark" element={<ModelBenchmark />} />

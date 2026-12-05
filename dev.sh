@@ -23,6 +23,9 @@ uv run uvicorn app.api.main:app --host 0.0.0.0 --port 8000 &
 # Wait a moment for backend to initialize
 sleep 2
 
+# Start durable Studio worker
+uv run python -m studio_worker.worker &
+
 # Start Frontend (Vite)
 echo "Starting Frontend on http://localhost:5173..."
 cd frontend && pnpm dev &

@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -23,7 +24,18 @@ def open_browser():
 def main():
     threading.Thread(target=open_browser, daemon=True).start()
     port = int(os.environ.get("STORY_AUTOGEN_PORT", "8000"))
-    uvicorn.run("app.api.main:app", host="127.0.0.1", port=port, reload=False)
+    # Importing the API applies migrations before the worker begins claiming jobs.
+    from app.api.main import app
+    worker = subprocess.Popen([sys.executable, "-m", "studio_worker.worker"])
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=port, reload=False)
+    finally:
+        worker.terminate()
+        try:
+            worker.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            worker.kill()
+            worker.wait()
 
 
 if __name__ == "__main__":

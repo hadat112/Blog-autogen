@@ -36,28 +36,18 @@ echo "Story Autogen macOS installer"
 echo "Project: $PROJECT_ROOT"
 echo
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "Python 3 was not found."
-  echo "Install Python 3.9 or newer from: https://www.python.org/downloads/macos/"
-  echo "Then right-click this file, choose Open, and run it again."
-  pause_before_exit
-  exit 1
-fi
-
-if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
-  echo "Python 3.9 or newer is required. Current version:"
-  python3 --version 2>&1 || true
-  echo "Install a current Python from: https://www.python.org/downloads/macos/"
-  pause_before_exit
-  exit 1
-fi
-
-echo "Using $(python3 --version 2>&1)."
+PYTHON=""
+for candidate in "$VENV_PYTHON" python3.11 python3; do
+  if "$candidate" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))' >/dev/null 2>&1; then
+    PYTHON="$candidate"
+    break
+  fi
+done
+[ -n "$PYTHON" ] || fail "Install Python 3.11.x and run the installer again."
 if [ -x "$VENV_PYTHON" ]; then
-  echo "Reusing existing virtual environment: .venv"
+  "$VENV_PYTHON" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))' || fail "Move the older .venv aside and rerun this installer."
 else
-  echo "Creating virtual environment: .venv"
-  python3 -m venv "$PROJECT_ROOT/.venv" || fail "Could not create .venv."
+  "$PYTHON" -m venv "$PROJECT_ROOT/.venv" || fail "Could not create .venv."
 fi
 
 echo "Upgrading pip, setuptools, and wheel..."

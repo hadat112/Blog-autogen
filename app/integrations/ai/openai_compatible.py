@@ -646,7 +646,7 @@ class OpenAICompatibleAIClient(BaseAI):
             raise ValueError("AI returned an empty message")
         return message
 
-    def chat_with_meta(self, messages, *, priority="foreground") -> AITextResult:
+    def chat_with_meta(self, messages, *, priority="foreground", max_output_tokens=None, response_format=None, reasoning_effort=None) -> AITextResult:
         """Single-attempt plain-text chat, preserving completion metadata for validation."""
         if not isinstance(messages, list) or not messages:
             raise ValueError("At least one chat message is required")
@@ -655,6 +655,13 @@ class OpenAICompatibleAIClient(BaseAI):
             "Content-Type": "application/json",
         }
         payload = {"model": self.text_model, "messages": messages, "temperature": 0.2, "stream": False}
+        if max_output_tokens is not None:
+            field = "max_completion_tokens" if str(self.text_model or "").startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")) else "max_tokens"
+            payload[field] = max_output_tokens
+        if response_format is not None:
+            payload["response_format"] = response_format
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
         response = self._post_json(f"{self.base_url}/chat/completions", headers, payload,
             allow_fallback=False, attempts=1, priority=priority)
         data = response.json()
