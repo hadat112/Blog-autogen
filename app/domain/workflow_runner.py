@@ -1,5 +1,12 @@
+from __future__ import annotations
+
 import asyncio
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
+
+from app.integrations.ai.quota import AIAccountSnapshot
+from app.integrations.ai.scheduler import ai_request_scheduler
 
 from app.db import models
 from app.db.session import SessionLocal
@@ -8,15 +15,63 @@ from app.services.workflow_job_service import WorkflowJobService
 from app.services.error_sanitizer import sanitize_error
 
 
+@dataclass(frozen=True)
+class WorkflowGroup:
+    key: str
+    limit: int = 1
+    owner: str | None = None
+    exclusive: bool = False
+    account: AIAccountSnapshot | None = field(default=None, repr=False, compare=False)
+
+    def resolve(self):
+        if self.owner is None:
+            return self
+        key, limit, account = ai_request_scheduler.resolve_account(self.owner, self.key, self.limit, self.account)
+        if key is None:
+            return None  # Let the service report the deleted account.
+        return WorkflowGroup(key, limit, self.owner, self.exclusive, account)
+
+
+_release_article = ContextVar("release_article", default=None)
+_account_snapshot = ContextVar("admitted_account", default=None)
+
+
+def admitted_account():
+    return _account_snapshot.get()
+
+
+def finish_article_ai():
+    release = _release_article.get()
+    if release:
+        release()
+
+
+def _next_ready(queue, running):
+    seen = set()
+    for index, (_, _, queued_group) in enumerate(queue):
+        group = queued_group.resolve() if queued_group else None
+        if group is None:
+            return index, None
+        if group.key in seen:
+            continue
+        seen.add(group.key)
+        peers = [active for active in running if active.key == group.key]
+        if not peers or (not group.exclusive and not any(p.exclusive for p in peers)
+                         and len(peers) < group.limit):
+            return index, group
+    return None, None
+
+
 class WorkflowRunner:
     def __init__(self):
         self.active_jobs = {}
+        self._article_groups = {}
         self.queue = []
         self.worker_task = None
         self._wake = None
 
-    def start(self, job_id, operation):
-        self.queue.append((job_id, operation))
+    def start(self, job_id, operation, *, group=None):
+        self.queue.append((job_id, operation, group))
         if self.worker_task is None or self.worker_task.done():
             self._wake = asyncio.Event()
             self.worker_task = asyncio.create_task(self._drain_queue())
@@ -24,12 +79,21 @@ class WorkflowRunner:
         return self.worker_task
 
     async def _drain_queue(self):
-        # Account quotas are enforced around HTTP requests, not around whole jobs.
+        loop = asyncio.get_running_loop()
+        with ai_request_scheduler.on_account_change(lambda: loop.call_soon_threadsafe(self._wake.set)):
+            await self._dispatch()
+
+    async def _dispatch(self):
         pending = set()
         while self.queue or pending:
             while self.queue and len(pending) < 8:
-                job_id, operation = self.queue.pop(0)
-                task = asyncio.create_task(self._run(job_id, operation))
+                index, admitted = _next_ready(self.queue, self._article_groups.values())
+                if index is None:
+                    break
+                job_id, operation, _ = self.queue.pop(index)
+                if admitted:
+                    self._article_groups[job_id] = admitted
+                task = asyncio.create_task(self._run(job_id, operation, admitted))
                 self.active_jobs[job_id] = task
                 pending.add(task)
             if pending:
@@ -43,16 +107,20 @@ class WorkflowRunner:
                     except asyncio.CancelledError:
                         pass
                 done.discard(wake_task)
-                pending.difference_update(done)
                 for task in done:
+                    pending.remove(task)
                     if not task.cancelled():
                         error = task.exception()
                         if error:
                             import logging
                             logging.getLogger(__name__).error("Workflow operation failed", exc_info=(type(error), error, error.__traceback__))
 
-    async def _run(self, job_id, operation):
+    async def _run(self, job_id, operation, group=None):
+        loop = asyncio.get_running_loop()
+        if group:
+            _release_article.set(lambda: loop.call_soon_threadsafe(self._release_group, job_id))
         try:
+            _account_snapshot.set(group.account if group else None)
             await operation()
         except asyncio.CancelledError:
             self._mark_cancelled(job_id)
@@ -70,7 +138,12 @@ class WorkflowRunner:
                     WorkflowJobService(db).fail(job_id, sanitize_error(str(exc)))
             raise
         finally:
+            self._release_group(job_id)
             self.active_jobs.pop(job_id, None)
+
+    def _release_group(self, job_id):
+        if self._article_groups.pop(job_id, None):
+            self._wake.set()
 
     def _mark_cancelled(self, job_id):
         with SessionLocal() as db:
@@ -108,6 +181,13 @@ class WorkflowRunner:
             if not queued:
                 return None
             self.queue.remove(queued)
+            if self._wake:
+                self._wake.set()
+            self._mark_cancelled(job_id)
+            return {"status": "cancelled"}
+        if job_id in self._article_groups:
+            # The service observes the persisted cancellation. Its real worker
+            # retains the article slot until the in-flight call unwinds.
             self._mark_cancelled(job_id)
             return {"status": "cancelled"}
         task.cancel()

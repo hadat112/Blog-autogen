@@ -10,6 +10,9 @@ class AIRequestScheduler:
 
     def __init__(self):
         self._limits = defaultdict(dict)
+        self._owner_keys = {}
+        self._accounts = {}
+        self._listeners = set()
         self._cooldowns = defaultdict(float)
         self._condition = threading.Condition()
         self._active = defaultdict(int)
@@ -18,17 +21,47 @@ class AIRequestScheduler:
 
     def unregister(self, owner):
         with self._condition:
+            self._accounts.pop(owner, None)
+            self._owner_keys[owner] = None
             for limits in self._limits.values():
                 limits.pop(owner, None)
             self._condition.notify_all()
+            for wake in self._listeners:
+                wake()
 
-    def register(self, key, owner, limit):
+    def register(self, key, owner, limit, account=None):
         with self._condition:
             # An account can change credentials; remove its old registration.
             for existing in self._limits.values():
                 existing.pop(owner, None)
+            if account is not None:
+                self._accounts[owner] = account
+            self._owner_keys[owner] = key
             self._limits[key][owner] = max(1, min(int(limit), 8))
             self._condition.notify_all()
+            for wake in self._listeners:
+                wake()
+
+    def register_client(self, key, owner, limit):
+        # Saved account edits and deletions are authoritative over stale clients.
+        with self._condition:
+            if owner not in self._owner_keys:
+                self.register(key, owner, limit)
+
+    @contextmanager
+    def on_account_change(self, wake):
+        with self._condition:
+            self._listeners.add(wake)
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._listeners.discard(wake)
+
+    def resolve_account(self, owner, fallback_key, fallback_limit, account):
+        with self._condition:
+            key = self._owner_keys.get(owner, fallback_key)
+            return key, self.capacity(key, fallback_limit), self._accounts.get(owner, account)
 
     def capacity(self, key, fallback=2):
         with self._condition:

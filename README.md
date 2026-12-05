@@ -293,8 +293,7 @@ Use the dashboard to manage accounts, configure legacy pipelines, run prompts/UR
 
 ### AI concurrency and recovery
 
-- `translation_mode=sequential` admits one AI request per AI account.
-- `translation_mode=parallel` admits up to `translation_max_concurrency` requests per account; background Pattern Analysis has lower priority.
+- Each new article translates its chunks in sequence. The AI account sets the maximum concurrent requests shared across pipelines.
 - New Rewrite, Pattern Analysis, and Generate Story calls make one attempt and never silently switch models.
 - Before the first schema upgrade, file-based SQLite installs create a timestamped backup under `var/backups/`.
 - A `publish_unknown` draft means WordPress may have created the post after a timeout. Verify WordPress before attempting any manual reconciliation; the app does not automatically retry and risk a duplicate.
@@ -390,7 +389,7 @@ pnpm test:e2e
 
 - Translation chunks default to **50,000 source characters**, configurable from 1,000 to 50,000 in Settings. An existing installation is upgraded once; later edits are retained. Longer articles are split in order, never truncated to this character limit.
 - Configure **Maximum concurrent AI requests** on each AI account (default 2, range 1–8). Pipelines share that account's request slots. Duplicate accounts using the same endpoint and API key share the stricter configured limit. Different provider keys can still share an organization-level quota, so this setting cannot guarantee avoidance of all rate limits.
-- Settings' **Parallel chunks per article** controls workers within one article; it does not multiply the AI account limit. Sequential translation orders chunks within the article while other pipelines may run concurrently. Scheduling is shared within one backend process.
+- Articles sharing endpoint and credentials use a FIFO queue within the backend process. The next article can start after generation is saved, while publication continues. Other AI workflows share the HTTP request limit.
 - Translation prompts place invariant instructions and source text before target-language/context fields to allow provider prefix caching. Cache hits remain provider-dependent; the app does not send additional warm-up requests.
 - **Resume** creates a new job linked to the existing draft. Successful source fetching, title/chunk generation, and publication results are retained in the database, including across restarts. A WordPress failure does not require another translation. A changed generation model or prompt version requires a fresh run to avoid mixing outputs; credentials on the original saved account may be repaired.
 - The frozen retry manifest retains the original language, chunk layout, sequential/parallel mode, source options, and destination accounts. Historical jobs can only reuse data that still exists.

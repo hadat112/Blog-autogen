@@ -154,6 +154,9 @@ def test_manual_retry_after_restart_skips_completed_stages(manual_run, failed_ch
         assert old.status == 'failed', old.logs
         recovery = db.get(models.WorkflowRecovery, run.draft_id)
         source = dict(recovery.artifacts['source'])
+        if failed_channel == 'wp':
+            db.delete(db.get(models.Account, recovery.manifest['step_accounts']['ai']))
+            db.commit()
         job = create_article_retry(db, old, db.get(models.ContentDraft, run.draft_id), mode='v1')
         new_id = job.id
     # A fresh executor/session has no in-memory source or translation from attempt one.
@@ -310,3 +313,74 @@ def test_manual_unknown_wordpress_requires_resolution_before_retry(manual_run, m
         assert job.status == 'success', job.logs
     assert len(posts) == 2
     assert run.calls['v1'] == 1
+
+
+def test_api_cancel_keeps_next_article_queued_while_ai_is_in_flight(manual_run, monkeypatch):
+    import threading
+    import time
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.api.routes import article_workflows, jobs
+    from app.db.session import get_db
+    import app.services.article_workflow_service as service
+
+    seed = manual_run()
+    factory = seed.factory
+    with factory() as db:
+        account = db.get(models.Account, 'ai')
+        account.config = {**account.config, 'max_concurrency': 1, 'api_key': 'test-queued-cancel'}
+        db.commit()
+        from app.services.account_service import register_account_quota
+        register_account_quota(account)
+
+    def database():
+        with factory() as db:
+            yield db
+
+    first_started, first_done, second_started = (threading.Event() for _ in range(3))
+
+    class Provider:
+        def translate_article_fields(self, *, title, **kwargs):
+            if title == 'First':
+                first_started.set()
+                assert first_done.wait(5)
+            else:
+                second_started.set()
+            return {'title': title, 'content': 'Test body', 'caption': 'Test'}
+
+    monkeypatch.setattr(service, 'create_ai_client', lambda account: Provider())
+    monkeypatch.setattr('app.domain.workflow_runner.SessionLocal', factory)
+    api = FastAPI()
+    api.include_router(article_workflows.router)
+    api.include_router(jobs.router)
+    api.dependency_overrides[get_db] = database
+
+    with TestClient(api) as client:
+        def submit(title):
+            response = client.post('/article-workflows/run-text', data={
+                'pipeline_id': 'pipe', 'mode': 'v1', 'title': title, 'content': 'Body'
+            })
+            assert response.status_code == 200, response.text
+            return response.json()['job_id']
+
+        first = submit('First')
+        try:
+            assert first_started.wait(2)
+            second = submit('Second')
+            assert client.post(f'/jobs/{first}/cancel').json() == {'status': 'cancelled'}
+            with factory() as db:
+                assert db.get(models.Job, first).status == 'cancelled'
+                assert db.get(models.Job, second).status == 'queued'
+            assert not second_started.is_set()
+        finally:
+            first_done.set()
+        assert second_started.wait(2)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            with factory() as db:
+                if db.get(models.Job, second).status == 'success':
+                    break
+            time.sleep(.01)
+        with factory() as db:
+            assert db.get(models.Job, second).status == 'success'
+    assert seed.calls['wordpress'] == 1

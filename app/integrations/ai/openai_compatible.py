@@ -516,7 +516,8 @@ class OpenAICompatibleAIClient(BaseAI):
         self.recovery = None
         self.retry_transient = False
         self.scheduler = scheduler or ai_request_scheduler
-        self.scheduler.register(self.account_key, account_key or self.account_key, self.max_concurrency)
+        if account_key:
+            self.scheduler.register_client(self.account_key, account_key, self.max_concurrency)
 
     @property
     def request_limit(self):

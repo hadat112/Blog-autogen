@@ -43,7 +43,8 @@ def payload(**changes):
 @pytest.mark.parametrize('mode', ['v1', 'v2'])
 def test_manual_intake_is_durable_before_dispatch(manual_api, mode):
     client, factory, start = manual_api
-    def check(job_id, operation):
+    def check(job_id, operation, *, group):
+        assert group
         with factory() as db:
             job = db.get(models.Job, job_id)
             recovery = db.get(models.WorkflowRecovery, job.draft_id)
@@ -221,3 +222,35 @@ def test_manual_retry_rejects_another_active_attempt(manual_api):
     with factory() as db:
         assert db.query(models.Job).count() == 2
         assert db.get(models.Job, old['job_id']).rerun_job_id is None
+
+
+@pytest.mark.parametrize(('chunk_mode', 'article_limit'), [('sequential', 2), ('parallel', 2)])
+def test_article_dispatch_uses_account_slots_for_sequential_chunks(
+    manual_api, monkeypatch, chunk_mode, article_limit
+):
+    from app.services import article_workflow_intake as intake
+
+    client, factory, start = manual_api
+    monkeypatch.setattr(intake, 'SettingsManager', lambda: Mock(config={'translation_mode': chunk_mode}))
+    with factory() as db:
+        account = db.get(models.Account, 'ai')
+        account.config = {**account.config, 'api_key': 'article-dispatch-test', 'max_concurrency': 2}
+        db.commit()
+
+    response = client.post('/article-workflows/run-text', data=payload(mode='v1'))
+    assert response.status_code == 200, response.text
+    assert start.call_args.kwargs['group'].limit == article_limit
+
+
+def test_retyped_ai_account_cannot_enter_article_queue(manual_api):
+    from app.services.article_workflow_intake import article_queue_group
+
+    _, factory, _ = manual_api
+    with factory() as db:
+        account = db.get(models.Account, 'ai')
+        account.type = 'wp'
+        db.commit()
+        draft = models.ContentDraft(pipeline_id='pipe', kind='article_v1', state='generating')
+        db.add(draft)
+        db.flush()
+        assert article_queue_group(db, draft) is None

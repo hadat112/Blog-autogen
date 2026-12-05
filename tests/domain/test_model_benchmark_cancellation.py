@@ -19,7 +19,7 @@ def test_cancel_queued_benchmark_marks_unstarted_rows(tmp_path, monkeypatch):
         }))
         db.commit()
     runner = WorkflowRunner()
-    runner.queue.append(("benchmark", lambda: None))
+    runner.queue.append(("benchmark", lambda: None, None))
     assert asyncio.run(runner.cancel("benchmark")) == {"status": "cancelled"}
     with sessions() as db:
         job = db.get(models.Job, "benchmark")

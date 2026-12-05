@@ -1,20 +1,36 @@
 from app.domain.translation_settings import normalize_account_character_limit
+import threading
 import requests
 from requests.auth import HTTPBasicAuth
 from sqlalchemy.orm import Session
 
 from app.db import models
-from app.integrations.ai.quota import normalize_concurrency, quota_identity
+from app.integrations.ai.quota import AIAccountSnapshot, normalize_concurrency, quota_identity
 from app.integrations.ai.scheduler import ai_request_scheduler
 
 
 SUPPORTED_ACCOUNT_TYPES = {"wp", "fb", "ai", "tg"}
 DEFAULT_AI_BASE_URL = "http://localhost:20128/v1"
+_account_write_lock = threading.RLock()
+
+
+def register_account_quota(account):
+    if account.type != "ai":
+        ai_request_scheduler.unregister(account.id)
+        return
+    snapshot = AIAccountSnapshot.from_account(account)
+    config = snapshot.config
+    key = quota_identity(config.get("base_url") or DEFAULT_AI_BASE_URL, config.get("api_key"))
+    ai_request_scheduler.register(key, account.id, normalize_concurrency(config.get("max_concurrency")), snapshot)
 
 
 class AccountService:
     def __init__(self, db: Session):
         self.db = db
+
+    def load_ai_quotas(self):
+        for account in self.db.query(models.Account).filter_by(type="ai"):
+            register_account_quota(account)
 
     def list_accounts(self):
         return (
@@ -40,13 +56,14 @@ class AccountService:
         self.db.add(account)
         self.db.commit()
         self.db.refresh(account)
-        if account.type == "ai":
-            ai_request_scheduler.register(quota_identity(account.config.get("base_url") or DEFAULT_AI_BASE_URL, account.config.get("api_key")), account.id, account.config.get("max_concurrency", 2))
-        else:
-            ai_request_scheduler.unregister(account.id)
+        register_account_quota(account)
         return account
 
     def update_account(self, account_id: str, account_data):
+        with _account_write_lock:
+            return self._update_account_locked(account_id, account_data)
+
+    def _update_account_locked(self, account_id: str, account_data):
         if account_data.type not in SUPPORTED_ACCOUNT_TYPES:
             raise ValueError(f"Unsupported account type: {account_data.type}")
         account = self.get_account(account_id)
@@ -61,13 +78,14 @@ class AccountService:
         account.config = account_data.config
         self.db.commit()
         self.db.refresh(account)
-        if account.type == "ai":
-            ai_request_scheduler.register(quota_identity(account.config.get("base_url") or DEFAULT_AI_BASE_URL, account.config.get("api_key")), account.id, account.config.get("max_concurrency", 2))
-        else:
-            ai_request_scheduler.unregister(account.id)
+        register_account_quota(account)
         return account
 
     def delete_account(self, account_id: str) -> bool:
+        with _account_write_lock:
+            return self._delete_account_locked(account_id)
+
+    def _delete_account_locked(self, account_id: str) -> bool:
         account = self.get_account(account_id)
         if not account:
             return False
@@ -87,9 +105,10 @@ class AccountService:
             if active_draft:
                 raise ValueError("WordPress account is used by an unpublished draft")
 
-        ai_request_scheduler.unregister(account.id)
+        owner = account.id
         self.db.delete(account)
         self.db.commit()
+        ai_request_scheduler.unregister(owner)
         return True
 
     def resolve_test_payload(self, test_data: dict):

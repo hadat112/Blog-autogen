@@ -1,7 +1,7 @@
 import hashlib
 from types import SimpleNamespace
 from app.services.workflow_recovery_service import WorkflowRecoveryService
-from app.services.article_workflow_intake import build_article_manifest
+from app.services.article_workflow_intake import build_article_manifest, has_article_body
 import re
 from time import monotonic
 from pathlib import Path
@@ -10,6 +10,7 @@ import logging
 from app.db import models
 from app.db.session import SessionLocal
 from app.domain.content_validation import caption_matches_prefix
+from app.domain.workflow_runner import finish_article_ai, admitted_account
 from app.domain.rewrite_engine import RewriteEngine
 from app.integrations.notifiers.telegram import send_telegram_msg
 from app.integrations.publishers.facebook_page import FacebookPagePublisher
@@ -82,17 +83,7 @@ class ArticleWorkflowService:
             wp_account_id = step_accounts.get("wp")
             is_original = not (frozen.get("language", pipeline.language) or "").strip()
 
-            ai_account = None
-            if not is_original:
-                ai_account = (
-                    db.query(models.Account)
-                    .filter(models.Account.id == ai_account_id, models.Account.type == "ai")
-                    .first()
-                )
-            if not is_original and not ai_account:
-                jobs.fail(job_id, "AI account is unavailable")
-                return
-
+            needs_ai = not is_original and not has_article_body(draft, existing_recovery)
             wp_account = (
                 db.query(models.Account)
                 .filter(models.Account.id == wp_account_id, models.Account.type == "wp")
@@ -102,34 +93,20 @@ class ArticleWorkflowService:
                 jobs.fail(job_id, "WordPress account is unavailable")
                 return
 
-            # Resolve optional secondary accounts
-            fb_account = None
-            fb_account_id = step_accounts.get("fb")
-            if fb_account_id:
-                fb_account = (
-                    db.query(models.Account)
-                    .filter(models.Account.id == fb_account_id, models.Account.type == "fb")
-                    .first()
-                )
-
-            tg_account = None
-            tg_account_id = step_accounts.get("tg")
-            if tg_account_id:
-                tg_account = (
-                    db.query(models.Account)
-                    .filter(models.Account.id == tg_account_id, models.Account.type == "tg")
-                    .first()
-                )
-
             recovery = WorkflowRecoveryService(db, draft_id, job_id)
             claimed_recovery = False
             db.commit()  # Never hold the caller's read transaction during network work.
             try:
-                manifest = recovery.claim(build_article_manifest(
+                candidate = build_article_manifest(
                     db, draft, mode=mode, source_kind=frozen.get('source_kind', 'url'),
                     use_proxy=use_proxy, use_enrichment=use_enrichment,
                     app_config=SettingsManager().config, frozen=frozen,
-                ))
+                )
+                # The original attempt uses the model selected at submission.
+                # On a resume, retain the existing model compatibility check.
+                if existing_recovery and existing_recovery.active_job_id == job_id and frozen:
+                    candidate["text_model"] = frozen.get("text_model")
+                manifest = recovery.claim(candidate, needs_ai=needs_ai)
                 claimed_recovery = True
                 mode = manifest["mode"]
                 target_language = manifest["language"]
@@ -138,9 +115,15 @@ class ArticleWorkflowService:
                 is_original = not (target_language or "").strip()
                 frozen_accounts = manifest["step_accounts"]
                 ai_account_id = frozen_accounts.get("ai")
-                ai_account = db.get(models.Account, ai_account_id) if ai_account_id else None
-                if not is_original and not ai_account:
-                    raise ValueError("Original AI account is unavailable")
+                ai_account = admitted_account()
+                if needs_ai and ai_account is None:
+                    saved = db.get(models.Account, ai_account_id) if ai_account_id else None
+                    if not saved or saved.type != "ai":
+                        raise ValueError("Original AI account is unavailable")
+                    ai_account = saved
+                if needs_ai:
+                    config = {**(ai_account.config or {}), "text_model": manifest.get("text_model")}
+                    ai_account = SimpleNamespace(id=ai_account_id, config=config)
                 if frozen_accounts.get("wp"):
                     recovery.save_draft(wp_account_id=frozen_accounts["wp"])
                 fb_account = db.get(models.Account, frozen_accounts.get("fb")) if frozen_accounts.get("fb") else None
@@ -239,6 +222,8 @@ class ArticleWorkflowService:
                         ai_client.request_progress = request_progress
                         ai_client.translation_chunk_size = manifest["chunk_size"]
                         ai_client.translation_mode = manifest.get("translation_mode", "sequential")
+                        if ai_client.translation_mode == "parallel":
+                            ai_client.translation_max_concurrency = SettingsManager().config.get("translation_max_concurrency", 2)
                         # Mode V1: Deterministic Translation
                         def v1_progress(msg: str):
                             check_cancelled()
@@ -306,6 +291,7 @@ class ArticleWorkflowService:
                     recovery.save("assembled", {"title": res_title, "content": res_content, "caption": res_caption,
                                                "caption_matches_prefix": res_caption_matches_prefix, "warnings": res_warnings})
 
+                finish_article_ai()
                 db.expire(job)
                 if job.status == "cancelled":
                     raise InterruptedError("Article workflow cancelled")

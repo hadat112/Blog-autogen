@@ -9,8 +9,6 @@ from app.domain.settings_manager import (
     SettingsManager,
     normalize_ai_request_timeout,
     normalize_translation_chunk_size,
-    normalize_translation_max_concurrency,
-    normalize_translation_mode,
     normalize_auto_collect_patterns,
     normalize_ai_enrichment,
     normalize_proxy_url,
@@ -46,10 +44,6 @@ def _settings_from_config(config: dict, proxy_urls=None) -> schemas.AppSettings:
     return schemas.AppSettings(
         proxy_url=str(proxy_urls[0] if proxy_urls else ""),
         proxy_urls=proxy_urls,
-        translation_mode=normalize_translation_mode(config.get("translation_mode")),
-        translation_max_concurrency=normalize_translation_max_concurrency(
-            config.get("translation_max_concurrency")
-        ),
         ai_request_timeout=normalize_ai_request_timeout(config.get("ai_request_timeout")),
         translation_chunk_size=normalize_translation_chunk_size(
             config.get("translation_chunk_size")
@@ -74,10 +68,6 @@ def update_settings(settings: schemas.AppSettings, db: Session = Depends(get_db)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     ProxySettingsService.save(db, proxy_urls)
-    manager.config["translation_mode"] = normalize_translation_mode(settings.translation_mode)
-    manager.config["translation_max_concurrency"] = normalize_translation_max_concurrency(
-        settings.translation_max_concurrency
-    )
     manager.config["ai_request_timeout"] = normalize_ai_request_timeout(
         settings.ai_request_timeout
     )

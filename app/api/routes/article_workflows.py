@@ -13,17 +13,19 @@ from app.domain.workflow_runner import workflow_runner
 from app.services.article_service import normalize_source_url
 from app.services.article_workflow_service import ArticleWorkflowService
 from app.services.workflow_job_service import WorkflowJobService
-from app.services.article_workflow_intake import create_article_retry, create_manual_article_attempt
+from app.services.article_workflow_intake import prepare_article_queue, create_article_retry, create_manual_article_attempt
 from app.services.draft_image_storage import store_draft_image
 
 router = APIRouter(prefix="/article-workflows", tags=["article_workflows"])
 
 
-def _schedule_article(job_id, draft_id, *, mode, use_proxy=False, use_enrichment=False):
+def _schedule_article(db, job_id, draft, *, mode, use_proxy=False, use_enrichment=False):
+    draft_id = draft.id
+
     async def operation():
         await run_workflow_blocking(ArticleWorkflowService.execute, job_id, draft_id,
                                    mode=mode, use_proxy=use_proxy, use_enrichment=use_enrichment)
-    workflow_runner.start(job_id, operation)
+    workflow_runner.start(job_id, operation, group=prepare_article_queue(db, job_id, draft, mode=mode, use_proxy=use_proxy, use_enrichment=use_enrichment))
 
 
 @router.post('/run-text', response_model=WorkflowJobCreated)
@@ -60,7 +62,7 @@ async def run_manual_article_workflow(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         raise
     try:
-        _schedule_article(job.id, draft.id, mode=mode)
+        _schedule_article(db, job.id, draft, mode=mode)
     except Exception as exc:
         WorkflowJobService(db).fail(job.id, 'Workflow dispatch failed; retry this saved attempt')
         raise HTTPException(status_code=503, detail='Could not start workflow; the saved attempt can be resumed from Dashboard') from exc
@@ -83,7 +85,7 @@ async def run_article_workflow(data: ArticleWorkflowRunInput, db: Session = Depe
     )
     if not pipeline:
         raise HTTPException(status_code=404, detail="Active pipeline not found")
-    if (pipeline.language or "").strip() and not (pipeline.step_accounts or {}).get("ai"):
+    if not data.rerun_from_job_id and (pipeline.language or "").strip() and not (pipeline.step_accounts or {}).get("ai"):
         raise HTTPException(status_code=400, detail="Selected pipeline has no AI account")
     if not (pipeline.step_accounts or {}).get("wp"):
         raise HTTPException(status_code=400, detail="Selected pipeline has no WordPress account")
@@ -140,7 +142,7 @@ async def run_article_workflow(data: ArticleWorkflowRunInput, db: Session = Depe
     else:
         job = WorkflowJobService(db).create(pipeline.id, f"article_{mode}", draft.id, input_text=source_url)
 
-    _schedule_article(job.id, draft.id, mode=mode, use_proxy=data.use_proxy, use_enrichment=data.use_enrichment)
+    _schedule_article(db, job.id, draft, mode=mode, use_proxy=data.use_proxy, use_enrichment=data.use_enrichment)
     return {"job_id": job.id, "draft_id": draft.id, "status": job.status}
 
 
@@ -176,7 +178,7 @@ async def retry_article_workflow(job_id: str, db: Session = Depends(get_db)):
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         try:
-            _schedule_article(job.id, draft.id, mode=mode)
+            _schedule_article(db, job.id, draft, mode=mode)
         except Exception as exc:
             WorkflowJobService(db).fail(job.id, 'Workflow dispatch failed; retry this saved attempt')
             raise HTTPException(status_code=503, detail='Could not start workflow; resume the saved attempt from Dashboard') from exc

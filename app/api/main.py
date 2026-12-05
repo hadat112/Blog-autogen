@@ -18,6 +18,8 @@ from app.services.error_sanitizer import sanitize_error
 
 run_migrations(engine, Base.metadata)
 with SessionLocal() as db:
+    from app.services.account_service import AccountService
+    AccountService(db).load_ai_quotas()
     LanguageService(db).ensure_defaults()
     WorkflowJobService(db).recover_interrupted()
     JobRetentionService(db).prune()

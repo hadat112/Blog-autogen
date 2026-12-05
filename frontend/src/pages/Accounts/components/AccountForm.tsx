@@ -259,7 +259,7 @@ const AccountForm: React.FC<AccountFormProps> = ({
                 className="w-full rounded-md border p-2"
                 value={formData.config?.max_concurrency ?? 2}
                 onChange={(e) => handleConfigChange("max_concurrency", Number(e.target.value))} />
-              <p className="mt-1 text-xs">Shared by all pipelines using this account. Default: 2.</p>
+              <p className="mt-1 text-xs">Each new article translates one chunk at a time. This limit is shared across articles and other AI requests using the same credentials.</p>
             </div>
             <div>
               <label htmlFor="ai-request-characters" className="mb-1 block text-sm font-medium">Maximum source characters per request</label>

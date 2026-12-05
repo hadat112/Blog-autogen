@@ -40,12 +40,6 @@ const emptyForm: LanguageForm = {
   is_active: true,
 };
 
-const concurrencyPresets = [
-  { value: 1, label: 'Safe' },
-  { value: 2, label: 'Recommended' },
-  { value: 3, label: 'Fast' },
-];
-
 type SettingsScreen = 'menu' | 'translation' | 'proxy' | 'patterns' | 'languages';
 
 const formatBytes = (bytes: number) => {
@@ -69,8 +63,6 @@ const Settings = () => {
   const [settingsForm, setSettingsForm] = useState<AppSettings>({
     proxy_url: '',
     proxy_urls: [],
-    translation_mode: 'sequential',
-    translation_max_concurrency: 2,
     ai_request_timeout: 300,
     translation_chunk_size: 50000,
     auto_collect_patterns: true,
@@ -103,8 +95,6 @@ const Settings = () => {
       const settings = {
         proxy_url: data.proxy_url || '',
         proxy_urls: data.proxy_urls || (data.proxy_url ? [data.proxy_url] : []),
-        translation_mode: data.translation_mode || 'sequential',
-        translation_max_concurrency: data.translation_max_concurrency || 2,
         ai_request_timeout: data.ai_request_timeout || 300,
         translation_chunk_size: data.translation_chunk_size || 6000,
         auto_collect_patterns: data.auto_collect_patterns ?? true,
@@ -195,17 +185,12 @@ const Settings = () => {
     settingsMutation.mutate({
       proxy_url: settingsForm.proxy_urls[0] || '',
       proxy_urls: settingsForm.proxy_urls.map(value => value.trim()).filter(Boolean),
-      translation_mode: settingsForm.translation_mode,
-      translation_max_concurrency: Math.min(
-        8,
-        Math.max(1, Number(settingsForm.translation_max_concurrency) || 2),
-      ),
       ai_request_timeout: Math.min(
         900,
         Math.max(30, Number(settingsForm.ai_request_timeout) || 300),
       ),
       translation_chunk_size: Math.min(
-        30000,
+        50000,
         Math.max(1000, Number(settingsForm.translation_chunk_size) || 6000),
       ),
       auto_collect_patterns: settingsForm.auto_collect_patterns,
@@ -343,71 +328,6 @@ const Settings = () => {
             ) : (
               <>
                 <div className="grid gap-4 md:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <label className="text-sm font-medium text-content-primary">
-                      Chunk Mode
-                    </label>
-                    <Select
-                      value={settingsForm.translation_mode}
-                      onChange={(event) =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          translation_mode: event.target.value as AppSettings['translation_mode'],
-                        })
-                      }
-                    >
-                      <option value="sequential">Sequential</option>
-                      <option value="parallel">Parallel</option>
-                    </Select>
-                    <p className="text-xs leading-5 text-content-secondary">
-                      Sequential keeps translated context from the previous chunk.
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-sm font-medium text-content-primary">
-                      Parallel chunks per article
-                    </label>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={8}
-                      value={settingsForm.translation_max_concurrency}
-                      disabled={settingsForm.translation_mode === 'sequential'}
-                      onChange={(event) =>
-                        setSettingsForm({
-                          ...settingsForm,
-                          translation_max_concurrency: Number(event.target.value),
-                        })
-                      }
-                    />
-                    <p className="text-xs leading-5 text-content-secondary">
-                      Parallel preserves chunk order. Total AI requests are limited by each account’s concurrency setting.
-                    </p>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {concurrencyPresets.map((preset) => (
-                        <Button
-                          key={preset.value}
-                          type="button"
-                          variant={
-                            settingsForm.translation_max_concurrency === preset.value
-                              ? 'secondary'
-                              : 'outline'
-                          }
-                          size="sm"
-                          disabled={settingsForm.translation_mode === 'sequential'}
-                          onClick={() =>
-                            setSettingsForm({
-                              ...settingsForm,
-                              translation_max_concurrency: preset.value,
-                            })
-                          }
-                          title={`Use concurrency ${preset.value}`}
-                        >
-                          {preset.value} {preset.label}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium text-content-primary">
                       AI Timeout

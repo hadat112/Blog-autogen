@@ -142,8 +142,8 @@ def test_exact_theme_filter_does_not_match_longer_tag():
 
 def test_start_rewrite_and_generation_create_independent_job_and_draft(monkeypatch):
     started = []
-    monkeypatch.setattr("app.api.routes.rewrite_jobs.workflow_runner.start", lambda job_id, operation: started.append(job_id))
-    monkeypatch.setattr("app.api.routes.generation_jobs.workflow_runner.start", lambda job_id, operation: started.append(job_id))
+    monkeypatch.setattr("app.api.routes.rewrite_jobs.workflow_runner.start", lambda job_id, operation, **kwargs: started.append(job_id))
+    monkeypatch.setattr("app.api.routes.generation_jobs.workflow_runner.start", lambda job_id, operation, **kwargs: started.append(job_id))
     rewrite = create_pipeline("rewrite")
     generated = create_pipeline("generate_story")
     rewrite_response = client.post("/rewrite-jobs", json={"pipeline_id": rewrite["id"], "source_url": "https://source.test/story"})

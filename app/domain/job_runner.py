@@ -1,4 +1,8 @@
 from app.domain.translation_settings import resolve_translation_chunk_size
+from app.domain.workflow_runner import workflow_runner, admitted_account
+from app.services.article_workflow_intake import account_queue_group
+from app.db.models import Account
+from app.services.ai_client_factory import create_ai_client
 from app.domain.workflow_threads import run_workflow_blocking
 import asyncio
 import logging
@@ -67,8 +71,6 @@ class JobRunner:
         if account_configs.get("ai"):
             ai_config = dict(account_configs["ai"])
             ai_config["account_id"] = (pipeline.step_accounts or {}).get("ai")
-            ai_config["translation_mode"] = app_config.get("translation_mode", "sequential")
-            ai_config["translation_max_concurrency"] = app_config.get("translation_max_concurrency", 2)
             ai_config["ai_request_timeout"] = app_config.get("ai_request_timeout", 300)
             ai_config["translation_chunk_size"] = resolve_translation_chunk_size(ai_config, app_config)
         wp_config = dict(account_configs.get("wp") or {})
@@ -152,6 +154,24 @@ class JobRunner:
             progress_callback=progress_callback,
             source_article_callback=source_article_callback,
         )
+
+        if ai_config and prompt and (pipeline.type == "crawl" or prompt.startswith("http")) and not run_without_queue:
+            group = account_queue_group(db.get(Account, ai_config["account_id"]))
+            pipeline_type = pipeline.type
+
+            async def translate():
+                saved = admitted_account()
+                if saved is None:
+                    raise ValueError("AI account is unavailable")
+                story_orchestrator.ai = create_ai_client(saved)
+                story_orchestrator.ai.text_model = ai_config.get("text_model")
+                story_orchestrator.ai.cancelled = lambda: self._is_job_cancelled(job_id)
+                await self._execute_job_task(job_id, story_orchestrator, pipeline_type, prompts_file, prompt)
+
+            job.current_step = "Waiting for AI account slot"
+            db.commit()
+            workflow_runner.start(job_id, translate, group=group)
+            return job_id
 
         # 5. Run in background. Translated/AI jobs use the lock so only one pipeline
         # runs at a time; original repost jobs can run immediately because they skip AI.
@@ -279,6 +299,9 @@ class JobRunner:
             if job.status not in ("queued", "running"):
                 return {"status": "not_cancelled", "current_status": job.status}
 
+        grouped = await workflow_runner.cancel(job_id)
+        if grouped:
+            return grouped
         task = self.active_jobs.get(job_id)
         self._mark_job_cancelled(job_id)
         if task and not task.done():

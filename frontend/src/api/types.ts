@@ -55,8 +55,6 @@ export interface Language {
 export interface AppSettings {
   proxy_url: string;
   proxy_urls: string[];
-  translation_mode: "sequential" | "parallel";
-  translation_max_concurrency: number;
   ai_request_timeout: number;
   translation_chunk_size: number;
   auto_collect_patterns: boolean;

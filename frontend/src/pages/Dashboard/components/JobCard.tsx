@@ -167,7 +167,7 @@ const JobCard: React.FC<JobCardProps> = ({ job, onClick, onRerun, isRerunning = 
           <div className="flex justify-between items-end text-[11px]">
             <span className="text-content-secondary font-medium">
               {isQueued ? (
-                <span className="text-status-warning font-bold">Queued</span>
+                <span className="text-status-warning font-bold">{job.current_step || 'Queued'}</span>
               ) : isRunning ? (
                 <span className="flex items-center space-x-1 text-accent animate-pulse">
                   <Loader2 size={12} className="animate-spin" />

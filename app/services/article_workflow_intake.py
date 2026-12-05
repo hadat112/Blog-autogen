@@ -1,13 +1,64 @@
 """Durable input boundary for article workflows; execution stays in the shared service."""
 import hashlib
+from dataclasses import replace
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from app.domain.workflow_runner import WorkflowGroup
+from app.integrations.ai.quota import AIAccountSnapshot, normalize_concurrency, quota_identity
+from app.services.account_service import DEFAULT_AI_BASE_URL
 from app.db import models
 from app.domain.settings_manager import SettingsManager
 from app.domain.translation_prompts import TRANSLATION_PROMPT_VERSION
 from app.domain.translation_settings import resolve_translation_chunk_size
+
+
+def has_article_body(draft, recovery):
+    if recovery and (recovery.artifacts or {}).get('assembled'):
+        return True
+    return bool(draft.title and draft.content and draft.state in {
+        'ready_for_review', 'publish_failed', 'publish_unknown', 'wordpress_created'
+    })
+
+
+def account_queue_group(account):
+    if account is None or account.type != 'ai':
+        return None
+    config = account.config or {}
+    key = quota_identity(config.get('base_url') or DEFAULT_AI_BASE_URL, config.get('api_key'))
+    return WorkflowGroup(key, normalize_concurrency(config.get('max_concurrency', 2)),
+                         owner=account.id, account=AIAccountSnapshot.from_account(account))
+
+
+def article_queue_group(db, draft):
+    recovery = db.get(models.WorkflowRecovery, draft.id)
+    manifest = (recovery.manifest or {}) if recovery else {}
+    pipeline = db.get(models.Pipeline, draft.pipeline_id)
+    if not (manifest.get('language', pipeline.language) or '').strip():
+        return None
+    if has_article_body(draft, recovery):
+        return None
+    accounts = manifest.get('step_accounts', pipeline.step_accounts or {})
+    account = db.get(models.Account, accounts['ai']) if accounts.get('ai') else None
+    if account is None or account.type != 'ai':
+        return None
+    group = account_queue_group(account)
+    if manifest.get('translation_mode') == 'parallel':
+        group = replace(group, exclusive=True)
+    return group
+
+
+def prepare_article_queue(db, job_id, draft, **options):
+    if db.get(models.WorkflowRecovery, draft.id) is None:
+        db.add(models.WorkflowRecovery(draft_id=draft.id, active_job_id=job_id,
+            manifest=build_article_manifest(db, draft, **options), artifacts={}, revision=0))
+        db.flush()
+    group = article_queue_group(db, draft)
+    if group:
+        db.get(models.Job, job_id).current_step = 'Waiting for AI account slot'
+    db.commit()
+    return group
 
 
 def build_article_manifest(db: Session, draft: models.ContentDraft, *, mode: str,
@@ -23,7 +74,7 @@ def build_article_manifest(db: Session, draft: models.ContentDraft, *, mode: str
         'category_id': draft.category_id, 'use_proxy': use_proxy, 'use_enrichment': use_enrichment,
         'text_model': (account.config or {}).get('text_model') if account else None,
         'chunk_size': resolve_translation_chunk_size(account.config if account else {}, config),
-        'translation_mode': config.get('translation_mode', 'sequential'),
+        'translation_mode': 'sequential',
         'prompt_version': TRANSLATION_PROMPT_VERSION,
     }
 

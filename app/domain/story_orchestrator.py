@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from tqdm import tqdm
 
 from app.integrations.ai.openai_compatible import OpenAICompatibleAIClient
+from app.domain.workflow_runner import finish_article_ai
 from app.integrations.publishers.wordpress import WordPressPublisher
 from app.integrations.publishers.facebook_page import FacebookPagePublisher
 from app.integrations.notifiers.telegram import send_telegram_msg
@@ -50,8 +51,6 @@ class StoryOrchestrator:
                 "image_model": config.get("ninerouter_image_model"),
                 "fallback_text_model": config.get("ninerouter_fallback_text_model"),
                 "base_url": config.get("ninerouter_base_url", "http://localhost:20128/v1"),
-                "translation_mode": config.get("translation_mode", "sequential"),
-                "translation_max_concurrency": config.get("translation_max_concurrency", 2),
                 "ai_request_timeout": config.get("ai_request_timeout", 300),
                 "translation_chunk_size": config.get("translation_chunk_size", 50000),
             }
@@ -96,8 +95,6 @@ class StoryOrchestrator:
             image_model=ai_config.get("image_model"),
             fallback_text_model=ai_config.get("fallback_text_model"),
             base_url=ai_config.get("base_url", "http://localhost:20128/v1"),
-            translation_mode=ai_config.get("translation_mode", "sequential"),
-            translation_max_concurrency=ai_config.get("translation_max_concurrency", 2),
             ai_request_timeout=ai_config.get("ai_request_timeout", 300),
             translation_chunk_size=ai_config.get("translation_chunk_size", 50000),
         ) if ai_config else None
@@ -303,6 +300,9 @@ class StoryOrchestrator:
                 source_callback=self.source_article_callback,
             )
 
+            finish_article_ai()
+            if (self.language or "").strip() and self.ai and self.ai.cancelled and self.ai.cancelled():
+                raise InterruptedError("Article cancelled")
             self._emit_log(f"{log_task_id} Extraction Success: Title='{article_data.get('title', '')[:30]}...'", 1, "Extract article from URL", 100, task_id=task_id)
 
             # Step 2 in crawl is usually image generation or skip

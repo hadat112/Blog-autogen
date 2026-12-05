@@ -29,7 +29,7 @@ class WorkflowRecoveryService:
         except InterruptedError:
             return True
 
-    def claim(self, manifest):
+    def claim(self, manifest, *, needs_ai=True):
         with self.sessions() as db:
             row = db.get(models.WorkflowRecovery, self.draft_id)
             if row is None:
@@ -46,7 +46,7 @@ class WorkflowRecoveryService:
                     raise ValueError('This draft already has an active attempt')
             original = dict(row.manifest or {})
             # Existing settings are frozen. Credentials may be repaired on the same account.
-            if (original.get('text_model') != manifest.get('text_model') or original.get('prompt_version') != manifest.get('prompt_version')) and not (row.artifacts or {}).get('assembled'):
+            if needs_ai and (original.get('text_model') != manifest.get('text_model') or original.get('prompt_version') != manifest.get('prompt_version')) and not (row.artifacts or {}).get('assembled'):
                 raise ValueError('AI model or prompt version changed; start a fresh run to avoid mixing translations')
             owner = row.active_job_id
             result = db.execute(update(models.WorkflowRecovery).where(
