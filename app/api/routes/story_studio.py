@@ -16,6 +16,7 @@ router = APIRouter(prefix="/api/story-studio", tags=["story-studio"])
 
 class Settings(BaseModel):
     account_id: str
+    embedding_account_id: str | None = None
     embedding_model: str = Field(min_length=1, max_length=200)
 
 
@@ -40,6 +41,16 @@ def setting(db, key):
     return row.value if row else {}
 
 
+def configuration(db):
+    config = dict(setting(db, "studio_settings"))
+    if not config.get("embedding_account_id"):
+        active_id = setting(db, "studio_active_index").get("id")
+        snapshot = db.scalar(select(StudioIndex.settings).where(StudioIndex.id == active_id)) if active_id else None
+        snapshot = snapshot or {}
+        config["embedding_account_id"] = snapshot.get("embedding_account_id") or snapshot.get("account_id") or config.get("account_id")
+    return config
+
+
 def serialize(run):
     return {"id": run.id, "status": run.status, "step": run.step,
             "draft_version": run.draft_version, "payload": run.payload,
@@ -51,7 +62,7 @@ def serialize(run):
 def status(db: Session = Depends(get_db)):
     latest = db.execute(select(StudioIndex.id, StudioIndex.status, StudioIndex.error, StudioIndex.settings["coverage"].label("coverage")).order_by(StudioIndex.created_at.desc())).first()
     return {"trace_ui_url": os.getenv("STUDIO_TRACE_UI_URL"),
-            "settings": setting(db, "studio_settings"),
+            "settings": configuration(db),
             "active_index_version": setting(db, "studio_active_index").get("id"),
             "worker": setting(db, "studio_worker"),
             "latest_build": {"id": latest.id, "status": latest.status, "error": latest.error, "coverage": latest.coverage or {}} if latest else None}
@@ -62,20 +73,25 @@ def settings(body: Settings, db: Session = Depends(get_db)):
     account = db.get(Account, body.account_id)
     if not account or account.type != "ai":
         raise HTTPException(422, "Choose an AI account")
+    embedding_id = body.embedding_account_id or configuration(db).get("embedding_account_id") or body.account_id
+    embedding_account = db.get(Account, embedding_id)
+    if not embedding_account or embedding_account.type != "ai":
+        raise HTTPException(422, "Choose an embedding account")
+    config = {**body.model_dump(), "embedding_account_id": embedding_id}
     row = db.get(AppSetting, "studio_settings")
     if row:
-        row.value = body.model_dump()
+        row.value = config
     else:
-        db.add(AppSetting(key="studio_settings", value=body.model_dump()))
+        db.add(AppSetting(key="studio_settings", value=config))
     db.commit()
-    return body
+    return config
 
 
 @router.post("/index-builds", status_code=202)
 def build(body: Request, db: Session = Depends(get_db)):
     row = db.get(StudioIndex, body.request_id)
     if not row:
-        config = setting(db, "studio_settings")
+        config = configuration(db)
         if not config.get("account_id") or not config.get("embedding_model"):
             raise HTTPException(409, "Configure AI account and embedding model first")
         row = StudioIndex(id=body.request_id, settings=config)
@@ -152,7 +168,7 @@ def detail(run_id: str, db: Session = Depends(get_db)):
             "versions": (run.artifacts or {}).get("_versions", {}),
             "revisions": [{"version": r.version, "content": r.content} for r in store.revisions(run_id)],
             "attempts": [{"id": a.id, "step": a.step, "model": a.model, "status": a.status,
-                          "usage": a.usage, "duration_ms": a.duration_ms} for a in attempts],
+                          "usage": a.usage, "duration_ms": a.duration_ms, "error": a.error} for a in attempts],
             "audit": [{"event": a.event, "data": a.data, "actor": a.actor, "created_at": a.created_at}
                       for a in db.scalars(select(StudioAudit).where(StudioAudit.run_id == run_id)
                                           .order_by(StudioAudit.created_at))]}
@@ -205,7 +221,7 @@ def retry(run_id: str, body: Request, db: Session = Depends(get_db)):
 def test_settings(body: Settings, db: Session = Depends(get_db)):
     from studio_worker.providers import StudioProvider
     try:
-        vectors = StudioProvider(db, body.account_id, "settings-test").embed(
+        vectors = StudioProvider(db, body.embedding_account_id or configuration(db).get("embedding_account_id") or body.account_id, "settings-test").embed(
             ["A familiar routine changes"], body.embedding_model
         )
     except Exception:
@@ -224,7 +240,7 @@ def retry_build(index_id: str, body: Request, db: Session = Depends(get_db)):
         if previous.run_id != index_id:
             raise HTTPException(409, "Request ID already used")
         return {"id": row.id, "status": row.status}
-    config = setting(db, "studio_settings")
+    config = configuration(db)
     if not config.get("account_id") or not config.get("embedding_model"):
         raise HTTPException(409, "Configure the AI account and embedding model first")
     updated = db.execute(update(StudioIndex).where(

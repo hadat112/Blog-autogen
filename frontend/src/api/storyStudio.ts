@@ -19,7 +19,7 @@ export interface StudioRun {
 }
 export interface StudioStatus {
   trace_ui_url?: string;
-  settings: { account_id?: string; embedding_model?: string };
+  settings: { account_id?: string; embedding_account_id?: string; embedding_model?: string };
   active_index_version?: string;
   worker?: { heartbeat?: string };
   latest_build?: { id: string; status: string; error?: string; coverage?: { techniques?: number; sources?: number } };
@@ -27,8 +27,8 @@ export interface StudioStatus {
 const prefix = '/api/story-studio';
 export const studio = {
   status: () => client.get<StudioStatus>(prefix + '/status').then(r => r.data),
-  configure: (account_id: string, embedding_model: string) => client.put(prefix + '/settings', { account_id, embedding_model }),
-  testSettings: (account_id: string, embedding_model: string) => client.post(prefix + '/settings/test', { account_id, embedding_model }),
+  configure: (account_id: string, embedding_model: string, embedding_account_id?: string) => client.put(prefix + '/settings', { account_id, embedding_model, embedding_account_id }),
+  testSettings: (account_id: string, embedding_model: string, embedding_account_id?: string) => client.post(prefix + '/settings/test', { account_id, embedding_model, embedding_account_id }),
   build: (request_id: string) => client.post(prefix + '/index-builds', { request_id }),
   retryBuild: (id: string) => client.post(prefix + '/index-builds/' + id + '/retry', { request_id: crypto.randomUUID() }),
   runs: (page = 1) => client.get<StudioRun[]>(prefix + '/runs', { params: { page } }).then(r => r.data),

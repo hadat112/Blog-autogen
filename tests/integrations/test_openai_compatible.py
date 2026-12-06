@@ -72,3 +72,19 @@ def test_chat_with_meta_applies_optional_output_budget():
     client.chat_with_meta([{"role": "user", "content": "short"}], max_output_tokens=80)
     import json
     assert json.loads(responses.calls[0].request.body)["max_tokens"] == 80
+
+
+@responses.activate
+def test_chat_with_meta_retains_usage_when_response_is_empty():
+    from app.integrations.ai.openai_compatible import AIEmptyResponseError
+    import pytest
+    client = OpenAICompatibleAIClient(api_key="test", text_model="deepseek-flash", image_model="image", base_url="http://test/v1")
+    responses.add(responses.POST, "http://test/v1/chat/completions", json={
+        "model": "deepseek-flash", "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 2048},
+    })
+    with pytest.raises(AIEmptyResponseError) as caught:
+        client.chat_with_meta([{"role": "user", "content": "JSON"}], thinking={"type": "disabled"})
+    assert caught.value.usage["completion_tokens"] == 2048
+    import json
+    assert json.loads(responses.calls[0].request.body)["thinking"] == {"type": "disabled"}

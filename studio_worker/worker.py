@@ -98,7 +98,11 @@ def tick():
             db.rollback()
             current = db.get(StudioRun, run.id)
             current.status = "failed"
-            current.error = "Generation failed. Check model availability and retry the failed step."
+            failure = db.scalar(select(StudioAttempt).where(
+                StudioAttempt.run_id == run.id, StudioAttempt.status == "failed"
+            ).order_by(StudioAttempt.created_at.desc()))
+            code = failure.error if failure else "generation_failed"
+            current.error = f"Generation failed at {current.step} ({code}). Check the model and retry the saved step."
             StudioStore(db)._audit(run.id, "failure:" + str(uuid.uuid4()),
                                    "failed", {"step": current.step, "error_code": "generation_failed"})
             db.commit()

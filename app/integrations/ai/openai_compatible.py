@@ -43,6 +43,14 @@ DEFAULT_TRANSLATION_MODE = "sequential"
 DEFAULT_TRANSLATION_MAX_CONCURRENCY = 2
 
 
+class AIEmptyResponseError(ValueError):
+    def __init__(self, usage, model, finish_reason):
+        super().__init__("AI returned an empty message")
+        self.usage = usage
+        self.model = model
+        self.finish_reason = finish_reason
+
+
 @dataclass(frozen=True)
 class AITextResult:
     content: str
@@ -646,7 +654,7 @@ class OpenAICompatibleAIClient(BaseAI):
             raise ValueError("AI returned an empty message")
         return message
 
-    def chat_with_meta(self, messages, *, priority="foreground", max_output_tokens=None, response_format=None, reasoning_effort=None) -> AITextResult:
+    def chat_with_meta(self, messages, *, priority="foreground", max_output_tokens=None, response_format=None, reasoning_effort=None, thinking=None) -> AITextResult:
         """Single-attempt plain-text chat, preserving completion metadata for validation."""
         if not isinstance(messages, list) or not messages:
             raise ValueError("At least one chat message is required")
@@ -662,6 +670,8 @@ class OpenAICompatibleAIClient(BaseAI):
             payload["response_format"] = response_format
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
+        if thinking is not None:
+            payload["thinking"] = thinking
         response = self._post_json(f"{self.base_url}/chat/completions", headers, payload,
             allow_fallback=False, attempts=1, priority=priority)
         data = response.json()
@@ -671,7 +681,7 @@ class OpenAICompatibleAIClient(BaseAI):
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("Unexpected AI response structure") from exc
         if not isinstance(content, str) or not content.strip():
-            raise ValueError("AI returned an empty message")
+            raise AIEmptyResponseError(data.get("usage") or {}, data.get("model") or self.text_model, choice.get("finish_reason"))
         return AITextResult(content, data.get("model") or self.text_model,
                             choice.get("finish_reason"), data.get("usage") or {})
 

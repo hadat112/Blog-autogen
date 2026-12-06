@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { studio } from '../../api/storyStudio';
 import { getAccounts } from '../../api/client';
 import { Button } from '../../components/ui/Button';
@@ -14,6 +14,7 @@ export default function StoryStudio() {
   const runId = params.get('run') || '';
   const [page, setPage] = useState(1);
   const [account, setAccount] = useState('');
+  const [embeddingAccount, setEmbeddingAccount] = useState('');
   const [embedding, setEmbedding] = useState('');
   const [brief, setBrief] = useState('');
   const [language, setLanguage] = useState('English');
@@ -48,15 +49,19 @@ export default function StoryStudio() {
     <details className={panel} open={!status.data?.active_index_version}>
       <summary className="cursor-pointer font-semibold">Knowledge library & AI settings</summary>
       <div className="grid gap-4 md:grid-cols-2">
-        <label>AI account<Select value={account || status.data?.settings.account_id || ''} onChange={e => setAccount(e.target.value)}>
+        <label>Writing & QA account<Select value={account || status.data?.settings.account_id || ''} onChange={e => setAccount(e.target.value)}>
           <option value="">Choose account</option>{accounts.data?.filter(a => a.type === 'ai').map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </Select></label>
+        <label>Embedding account<Select value={embeddingAccount || status.data?.settings.embedding_account_id || status.data?.settings.account_id || ''} onChange={e => setEmbeddingAccount(e.target.value)}>
+          <option value="">Choose embedding account</option>{accounts.data?.filter(a => a.type === 'ai').map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
         </Select></label>
         <label>Multilingual embedding model<Input value={embedding || status.data?.settings.embedding_model || ''} onChange={e => setEmbedding(e.target.value)} placeholder="Embedding model supported by your provider" /></label>
       </div>
+      <p className="text-sm text-content-secondary">Text model · {accounts.data?.find(a => a.id === (account || status.data?.settings.account_id))?.config?.text_model || 'Choose a writing account'} · <Link className="text-accent underline" to="/accounts">Edit model in Accounts</Link></p>
       <div className="flex gap-3 flex-wrap">
-        <Button disabled={pending} onClick={() => perform(() => studio.configure(account || status.data?.settings.account_id || '', embedding || status.data?.settings.embedding_model || ''))}>Save settings</Button>
+        <Button disabled={pending} onClick={() => perform(() => studio.configure(account || status.data?.settings.account_id || '', embedding || status.data?.settings.embedding_model || '', embeddingAccount || status.data?.settings.embedding_account_id || status.data?.settings.account_id))}>Save settings</Button>
         <Button variant="outline" disabled={pending} onClick={() => perform(async () => {
-          await studio.testSettings(account || status.data?.settings.account_id || '', embedding || status.data?.settings.embedding_model || '');
+          await studio.testSettings(account || status.data?.settings.account_id || '', embedding || status.data?.settings.embedding_model || '', embeddingAccount || status.data?.settings.embedding_account_id || status.data?.settings.account_id);
           setNotice('Embedding connection verified.');
         })}>Test embedding</Button>
         <Button disabled={pending || ['queued', 'running'].includes(status.data?.latest_build?.status || '')} onClick={() => perform(() => status.data?.latest_build?.status === 'failed' ? studio.retryBuild(status.data.latest_build.id) : studio.build(crypto.randomUUID()))}>{status.data?.latest_build?.status === 'failed' ? 'Retry index build' : 'Build narrative index'}</Button>

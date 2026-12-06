@@ -3,6 +3,7 @@ import json
 import re
 import time
 import uuid
+from urllib.parse import urlsplit
 
 import numpy as np
 import requests
@@ -12,6 +13,7 @@ from opentelemetry.trace import Status, StatusCode
 from app.db.models import Account, StudioAttempt
 from app.domain.content_validation import parse_json_object
 from app.services.ai_client_factory import create_ai_client
+from app.integrations.ai.openai_compatible import AIEmptyResponseError
 from app.services.account_service import DEFAULT_AI_BASE_URL
 from studio_worker.telemetry import event
 
@@ -46,10 +48,14 @@ class StudioProvider:
             try:
                 budget = {"qa_hook": 1024, "qa_story": 2048, "outline": 2048,
                           "index_analysis": 2048, "summarize_draft": 2048, "index_synthesis": 8192}.get(step, 16000)
+                options = {}
+                if urlsplit(config.get("base_url") or "").hostname == "api.deepseek.com" and step not in {"draft", "repair"}:
+                    options["thinking"] = {"type": "disabled"}
                 result = self.client.chat_with_meta(
                     messages, max_output_tokens=budget,
                     response_format={"type": "json_object"},
                     **({"reasoning_effort": "none"} if "gemini" in attempt.model.lower() else {}),
+                    **options,
                 )
                 attempt.usage = result.usage or None
                 if result.usage:
@@ -80,10 +86,22 @@ class StudioProvider:
                     parsed = {"cards": [parsed]}
                 attempt.status = "completed"
                 return parsed
-            except Exception:
+            except Exception as error:
                 attempt.status = "failed"
-                attempt.error = "provider_or_output_error"
-                span.set_status(Status(StatusCode.ERROR, "provider_or_output_error"))
+                code = "provider_or_output_error"
+                if isinstance(error, AIEmptyResponseError):
+                    attempt.usage = error.usage or None
+                    code = "output_truncated" if error.finish_reason in {"length", "max_tokens"} else "empty_model_response"
+                elif isinstance(error, requests.HTTPError) and error.response is not None:
+                    code = f"provider_http_{error.response.status_code}"
+                elif isinstance(error, requests.Timeout):
+                    code = "provider_timeout"
+                elif isinstance(error, json.JSONDecodeError):
+                    code = "invalid_json"
+                elif str(error) == "AI response was cut off":
+                    code = "output_truncated"
+                attempt.error = code
+                span.set_status(Status(StatusCode.ERROR, code))
                 raise
             finally:
                 attempt.duration_ms = int((time.monotonic() - started) * 1000)

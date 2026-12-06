@@ -73,3 +73,10 @@ Audit chỉ ghi thêm, cùng transaction với quyết định nghiệp vụ. L�
 ### Tài liệu kỹ thuật
 
 [LangGraph interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) · [OpenTelemetry Python](https://opentelemetry.io/docs/languages/python/instrumentation/) · [Phoenix](https://github.com/Arize-ai/phoenix) · [SQLite](https://www.sqlite.org/whentouse.html) · [pgvector](https://github.com/pgvector/pgvector)
+
+
+## Tài khoản viết và embedding
+
+Writing/QA dùng account_id đang chọn trong Story Studio, lấy Text Model từ trang Accounts. Embedding dùng embedding_account_id và model gắn với phiên bản chỉ mục. Các chỉ mục cũ dùng account_id đã lưu trong chỉ mục làm tài khoản embedding mặc định. Giao diện cho phép chọn riêng hai tài khoản, ví dụ DeepSeek trực tiếp để viết và Gemini qua router cho embedding. Khi retry lượt viết, worker dùng tài khoản Writing/QA hiện tại và các artifact đã lưu.
+
+Các bước JSON ngắn trên DeepSeek trực tiếp dùng thinking disabled để dành ngân sách cho output có cấu trúc. Trường hợp output trống vẫn giữ usage và finish_reason trong lỗi có kiểu, giúp audit phân biệt cạn output với phản hồi trống. Schema QA cung cấp ví dụ JSON cụ thể.

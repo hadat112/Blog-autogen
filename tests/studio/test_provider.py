@@ -34,6 +34,7 @@ def test_output_cutoff_records_failure(tmp_path):
         with pytest.raises(ValueError, match="cut off"):
             provider.generate("draft", [{"role": "user", "content": "secret"}])
         assert db.scalar(select(StudioAttempt)).status == "failed"
+        assert db.scalar(select(StudioAttempt)).error == "output_truncated"
 
 
 def test_embedding_usage_is_persisted(tmp_path, monkeypatch):

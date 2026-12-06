@@ -17,6 +17,8 @@ def build_index(db, index_id):
     db.commit()
     settings = index.settings
     provider = StudioProvider(db, settings["account_id"], index.id)
+    embedding_account_id = settings.get("embedding_account_id") or settings["account_id"]
+    embedding_provider = provider if embedding_account_id == settings["account_id"] else StudioProvider(db, embedding_account_id, index.id)
     sources = db.scalars(select(Article)).all()
     cards = list(index.entries or [])
     evidence = list(index.source_entries or [])
@@ -105,8 +107,8 @@ def build_index(db, index_id):
             db.commit()
         cards.extend({**card, "id": f"{offset}:{card['id']}"} for card in synthesized_cards)
     model = settings["embedding_model"]
-    card_vectors = provider.embed([json.dumps(c, ensure_ascii=False) for c in cards], model)
-    source_vectors = provider.embed([s["summary"] for s in evidence], model)
+    card_vectors = embedding_provider.embed([json.dumps(c, ensure_ascii=False) for c in cards], model)
+    source_vectors = embedding_provider.embed([s["summary"] for s in evidence], model)
     index.entries = [{**c, "vector": v} for c, v in zip(cards, card_vectors)]
     index.source_entries = [{**c, "vector": v} for c, v in zip(evidence, source_vectors)]
     index.status = "completed"

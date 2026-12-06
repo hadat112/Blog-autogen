@@ -82,3 +82,31 @@ def test_review_resumes_persisted_graph_without_model_calls(tmp_path, monkeypatc
         assert resume_saved_review(run.id, 1, {"decision": "approve"})
         assert not resume_saved_review(run.id, 1, {"decision": "approve"})
         assert len(FakeProvider.calls) == before
+
+
+def test_selected_writing_account_is_separate_from_pinned_embedding_account(tmp_path, monkeypatch):
+    from app.db.models import AppSetting
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    class SelectedProvider(FakeProvider):
+        def __init__(self, db, account_id, run_id):
+            self.account_id = account_id
+        def generate(self, step, messages):
+            seen.append(("text", self.account_id))
+            return super().generate(step, messages)
+        def embed(self, texts, model):
+            seen.append(("embedding", self.account_id))
+            return super().embed(texts, model)
+    monkeypatch.setattr("studio_worker.runner.StudioProvider", SelectedProvider)
+    engine = create_engine(f"sqlite:///{tmp_path}/db")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(StudioIndex(id="idx", settings={"account_id": "old-gemini", "embedding_model": "test"},
+                          entries=[{"id": "one", "technique": "Habit", "vector": [1, 0]}],
+                          source_entries=[{"id": "source", "summary": "Other", "vector": [1, 0]}]))
+        db.add(AppSetting(key="studio_settings", value={"account_id": "paid-deepseek"}))
+        db.commit()
+        run = StudioStore(db).create_run("req", {"brief": "Family", "language": "English", "target_words": 900}, "idx")
+        run_story(db, run.id)
+        assert all(account == "paid-deepseek" for kind, account in seen if kind == "text")
+        assert all(account == "old-gemini" for kind, account in seen if kind == "embedding")
