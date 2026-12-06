@@ -8,11 +8,21 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from sqlalchemy import select
 from app.db.models import StudioIndex, StudioAudit, AppSetting
-from app.services.story_studio_store import StudioStore
+from app.services.story_studio_store import StudioStore, PROMPT_VERSION
 from studio_worker.providers import StudioProvider
 from studio_worker.retrieval import rank_entries
 from studio_worker.graph import create_graph
+from studio_worker.prompts import build_messages
 from studio_worker.outputs import validate_outline, validate_draft, validate_qa, compose_draft
+
+
+TITLE_GUIDANCE = (
+    "Create a distinctive Facebook narrative headline in the requested language. "
+    "Anchor it in a specific relationship or character and a concrete unexpected event from this story. "
+    "Open a clear curiosity gap while preserving the ending's surprise. "
+    "Consider three distinct candidates internally and return the strongest as title. "
+    "Use one or two short, natural sentences with a truthful promise the story fulfills."
+)
 
 
 def run_story(db, run_id):
@@ -57,15 +67,13 @@ def run_story(db, run_id):
             run.artifacts = {**(run.artifacts or {}), key: result}
             store._audit(run.id, f"step:{run.id}:{key}", "step_completed", {
                 "step": name, "draft_version": revision + 1, "iteration": state.get("repairs", 0),
+                "prompt_version": PROMPT_VERSION,
             })
             db.commit()
             return result
         return node
     def ask(step, instruction, payload):
-        return provider.generate(step, [
-            {"role": "system", "content": instruction + " Return one JSON object only."},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ])
+        return provider.generate(step, build_messages(instruction, payload))
     def retrieve(state):
         query = embedding_provider.embed([run.payload["brief"]], model)[0]
         matches = rank_entries(query, index.entries)
@@ -93,7 +101,8 @@ def run_story(db, run_id):
             "Write a complete original story continuing the selected hook in the requested language and target word count. "
             "For a revision, preserve the existing story except where the user's note requires changes. "
             "Use the selected opening and resolve its specific curiosity. Keep relationships and "
-            "timeline consistent. Return title, story, caption. Caption is a verbatim opening prefix."
+            "timeline consistent. Return title, story, caption. Caption is a verbatim opening prefix. "
+            + TITLE_GUIDANCE
         ), {"brief": run.payload, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
         return {"outline": outline, "draft": compose_draft(outline, draft), "repairs": 0}
     def compare(state):
@@ -125,7 +134,7 @@ def run_story(db, run_id):
         result = ask("repair", (
             "Fix the specific QA issues. If rebuild is true, invent a different plot and resolution. "
             "Otherwise return patches (array of objects with exact old and new text in story), "
-            "or return title, story and caption for a full rebuild."
+            "or return title, story and caption for a full rebuild. " + TITLE_GUIDANCE
         ), {"draft": state["draft"], "qa": state["qa"], "brief": run.payload})
         if "patches" in result:
             draft = dict(state["draft"])

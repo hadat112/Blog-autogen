@@ -11,6 +11,8 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
 from app.db.models import Account, StudioAttempt
+from app.domain.ai_usage import prompt_cache_usage
+from app.services.story_studio_store import PROMPT_VERSION
 from app.domain.content_validation import parse_json_object
 from app.services.ai_client_factory import create_ai_client
 from app.integrations.ai.openai_compatible import AIEmptyResponseError
@@ -43,6 +45,7 @@ class StudioProvider:
         with trace.get_tracer(__name__).start_as_current_span("model.call", record_exception=False, set_status_on_exception=False) as span:
             span.set_attribute("studio.run_id", self.run_id)
             span.set_attribute("studio.step", step)
+            span.set_attribute("studio.prompt_version", PROMPT_VERSION)
             span.set_attribute("openinference.span.kind", "LLM")
             span.set_attribute("llm.model_name", selected_model)
             try:
@@ -61,6 +64,10 @@ class StudioProvider:
                 if result.usage:
                     span.set_attribute("llm.token_count.prompt", result.usage.get("prompt_tokens", 0))
                     span.set_attribute("llm.token_count.completion", result.usage.get("completion_tokens", 0))
+                cache = prompt_cache_usage(result.usage)
+                if cache["reported"]:
+                    span.set_attribute("studio.cached_input_tokens", cache["hit_tokens"])
+                    span.set_attribute("studio.uncached_input_tokens", cache["miss_tokens"])
                 attempt.model = result.model
                 if result.finish_reason in {"length", "max_tokens"}:
                     raise ValueError("AI response was cut off")

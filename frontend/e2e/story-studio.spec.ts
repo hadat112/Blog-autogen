@@ -126,3 +126,27 @@ test('correct embedding configuration and retry the failed build', async ({ page
   await page.getByRole('button', { name: 'Retry index build' }).click();
   await expect.poll(() => retried).toBe(true);
 });
+
+test('copy title, content and hook independently', async ({ page }) => {
+  const title = 'My husband appeared on the camera three years after his funeral';
+  const hook = 'The camera sent an alert at midnight.';
+  const story = hook + '\n\nI recognized the coat before I saw his face.';
+  const run = { id: 'copy-run', status: 'awaiting_review', step: 'review', draft_version: 1,
+    payload: { brief: 'Camera', language: 'English', target_words: 700 },
+    revisions: [{ version: 1, content: { title, story, caption: hook } }] };
+  await page.route('**/accounts', route => route.fulfill({ json: [] }));
+  await page.route('**/api/story-studio/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { settings: {}, active_index_version: 'idx' } });
+    return route.fulfill({ json: path.endsWith('/runs') ? [run] : run });
+  });
+  await page.goto('/#/story-studio?run=copy-run');
+  await page.getByRole('button', { name: 'Copy title', exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(title);
+  await page.getByRole('button', { name: 'Copy content', exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(story);
+  const hookPanel = page.getByRole('region', { name: 'Hook', exact: true });
+  await expect(hookPanel).toContainText(hook);
+  await hookPanel.getByRole('button', { name: 'Copy hook', exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(hook);
+});

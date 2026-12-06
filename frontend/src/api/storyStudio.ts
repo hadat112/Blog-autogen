@@ -12,7 +12,7 @@ export interface StudioRun {
   id: string; status: string; step: string; draft_version: number; error?: string;
   payload: { brief: string; language: string; target_words: number };
   qa_history?: { revision: number; iteration: number; qa: StudioDraft["qa"] }[];
-  usage?: { calls: number; input_tokens: number; output_tokens: number; unknown_calls: number };
+  usage?: { calls: number; input_tokens: number; output_tokens: number; unknown_calls: number; cached_input_tokens?: number; uncached_input_tokens?: number; cache_reported_calls?: number; cache_hit_rate?: number | null };
   revisions?: { version: number; content: StudioDraft }[];
   attempts?: { id: string; step: string; model: string; usage: Record<string, number> | null; duration_ms: number }[];
   audit?: { event: string; data: unknown; actor: string; created_at: string }[];

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, defer
 from app.db.session import get_db
 from app.db.models import Account, AppSetting, StudioRun, StudioIndex, StudioAttempt, StudioAudit
 from app.services.story_studio_store import StudioStore, Conflict
+from app.domain.ai_usage import prompt_cache_usage
 
 router = APIRouter(prefix="/api/story-studio", tags=["story-studio"])
 
@@ -157,6 +158,15 @@ def detail(run_id: str, db: Session = Depends(get_db)):
         "output_tokens": sum((a.usage or {}).get("completion_tokens", (a.usage or {}).get("output_tokens", 0)) for a in attempts),
         "unknown_calls": sum(a.usage is None for a in attempts),
     }
+    cache_reports = [prompt_cache_usage(attempt.usage) for attempt in attempts]
+    cached_tokens = sum(report["hit_tokens"] for report in cache_reports)
+    uncached_tokens = sum(report["miss_tokens"] for report in cache_reports)
+    reported_tokens = cached_tokens + uncached_tokens
+    usage.update({
+        "cached_input_tokens": cached_tokens, "uncached_input_tokens": uncached_tokens,
+        "cache_reported_calls": sum(report["reported"] for report in cache_reports),
+        "cache_hit_rate": cached_tokens / reported_tokens if reported_tokens else None,
+    })
     qa_history = []
     for key, artifact in (run.artifacts or {}).items():
         parts = key.split(":")

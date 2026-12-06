@@ -80,3 +80,16 @@ Audit chỉ ghi thêm, cùng transaction với quyết định nghiệp vụ. L�
 Writing/QA dùng account_id đang chọn trong Story Studio, lấy Text Model từ trang Accounts. Embedding dùng embedding_account_id và model gắn với phiên bản chỉ mục. Các chỉ mục cũ dùng account_id đã lưu trong chỉ mục làm tài khoản embedding mặc định. Giao diện cho phép chọn riêng hai tài khoản, ví dụ DeepSeek trực tiếp để viết và Gemini qua router cho embedding. Khi retry lượt viết, worker dùng tài khoản Writing/QA hiện tại và các artifact đã lưu.
 
 Các bước JSON ngắn trên DeepSeek trực tiếp dùng thinking disabled để dành ngân sách cho output có cấu trúc. Trường hợp output trống vẫn giữ usage và finish_reason trong lỗi có kiểu, giúp audit phân biệt cạn output với phản hồi trống. Schema QA cung cấp ví dụ JSON cụ thể.
+
+
+## Copy và tiêu đề
+
+Màn đọc có ba nút Copy title, Copy content và Copy hook. Hook hiển thị trong khung riêng, lấy caption khớp prefix hoặc đoạn mở đầu cho bản nháp cũ. Copy content lấy nguyên văn story. Prompt title yêu cầu tình huống bất thường cụ thể, quan hệ nhân vật rõ, khoảng trống tò mò và lời hứa được giải đáp trong truyện. Model cân nhắc ba phương án trong cùng lượt viết rồi trả title đã chọn.
+
+## Prompt cache v2
+
+studio_worker/prompts.py dựng một system prompt chung, tiếp theo là REFERENCE_DATA canonical JSON và TASK ở cuối. Draft core dùng cùng thứ tự và cách serialize giữa summarize, QA và repair. Metadata QA/revision được giữ ở phần TASK. Hook QA nhận đúng đoạn mở. Reference và task tạo prompt theo cùng cấu trúc cho lập chỉ mục và sinh truyện.
+
+Mỗi lời gọi giữ usage gốc. API chuẩn hóa prompt_cache_hit_tokens/prompt_cache_miss_tokens của DeepSeek và prompt_tokens_details.cached_tokens của OpenAI-compatible. Usage & audit hiển thị token cache hit/miss và số call có báo cache. Cache thực tế do provider quyết định.
+
+Đo ba request ngắn dùng chung một bản truyện trên DeepSeek cho kết quả hit/miss lần lượt 0/4346, 4096/250, 4096/250. Đây là kết quả cho workload đo, với input ổn định. [DeepSeek Context Caching](https://api-docs.deepseek.com/guides/kv_cache/)

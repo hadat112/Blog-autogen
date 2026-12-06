@@ -7,6 +7,7 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Textarea } from '../../components/ui/Textarea';
 import { Select } from '../../components/ui/Select';
+import { CopyButton } from '../../components/ui/CopyButton';
 
 export default function StoryStudio() {
   const cache = useQueryClient();
@@ -31,6 +32,9 @@ export default function StoryStudio() {
   const run = detail.data;
   const revision = run?.revisions?.at(-1);
   const draft = revision?.content;
+  const hook = draft?.caption?.trim() && draft.story.startsWith(draft.caption)
+    ? draft.caption
+    : draft?.story.split(/\n\s*\n/)[0] || '';
   async function perform(action: () => Promise<unknown>) {
     setPending(true); setError('');
     try { await action(); await cache.invalidateQueries({ queryKey: ['studio-run'] }); await cache.invalidateQueries({ queryKey: ['studio-status'] }); }
@@ -90,7 +94,22 @@ export default function StoryStudio() {
         {!run && <p className="text-content-secondary">Start a story or select one from history.</p>}
         {run && <><p role="status" className="font-medium">{run.status} · {run.step}</p>
           {run.error && <div role="alert"><p>{run.error}</p><Button disabled={pending} onClick={() => perform(() => studio.retry(run.id))}>Retry saved run</Button></div>}
-          {draft && <article><h2 className="text-2xl font-semibold mb-6">{draft.title}</h2><div className="whitespace-pre-wrap text-lg leading-8">{draft.story}</div></article>}
+          {draft && <>
+            <section aria-label="Hook" className="rounded-lg border border-[var(--card-border)] bg-[var(--color-bg-surface-subtle)] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3"><h2 className="font-semibold">Hook</h2><CopyButton label="Copy hook" value={hook} /></div>
+              <p className="whitespace-pre-wrap leading-7">{hook}</p>
+            </section>
+            <article className="space-y-6">
+              <header className="space-y-3">
+                <div className="flex items-center justify-between gap-3"><span className="font-medium">Title</span><CopyButton label="Copy title" value={draft.title} /></div>
+                <h2 className="text-2xl font-semibold">{draft.title}</h2>
+              </header>
+              <section aria-label="Content" className="space-y-3">
+                <div className="flex items-center justify-between gap-3"><h3 className="font-medium">Content</h3><CopyButton label="Copy content" value={draft.story} /></div>
+                <div className="whitespace-pre-wrap text-lg leading-8">{draft.story}</div>
+              </section>
+            </article>
+          </>}
           {draft && run.status === 'awaiting_review' && <div className="space-y-3 border-t pt-5">
             <label>Revision note<Textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Describe the change you want" /></label>
             <div className="flex gap-3"><Button disabled={pending} onClick={() => perform(() => studio.review(run.id, { decision: 'approve', note: '', draft_version: run.draft_version, request_id: crypto.randomUUID() }))}>Approve draft</Button>
@@ -111,6 +130,7 @@ export default function StoryStudio() {
         {run && <details><summary>Usage & audit</summary>
           {status.data?.trace_ui_url && <a className="text-accent underline" href={status.data.trace_ui_url} target="_blank" rel="noreferrer">Open trace viewer</a>}
           {run.usage && <p className="text-sm mt-2">{run.usage.calls} calls · {run.usage.input_tokens} input tokens · {run.usage.output_tokens} output tokens{run.usage.unknown_calls ? ' · Usage incomplete for ' + run.usage.unknown_calls + ' calls' : ''}</p>}
+          {!!run.usage?.cache_reported_calls && <p className="text-sm">{run.usage.cached_input_tokens} cached input tokens · {run.usage.uncached_input_tokens} uncached input tokens · {run.usage.cache_reported_calls} calls reporting cache{run.usage.cache_hit_rate != null ? ' · ' + Math.round(run.usage.cache_hit_rate * 100) + '% cache hit' : ''}</p>}
           <pre className="whitespace-pre-wrap text-xs mt-3 break-all">{JSON.stringify({ attempts: run.attempts, audit: run.audit }, null, 2)}</pre></details>}
       </aside>
     </div>
