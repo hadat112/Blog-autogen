@@ -37,5 +37,5 @@ export const studio = {
     client.post<StudioRun>(prefix + '/runs', data).then(r => r.data),
   review: (id: string, data: { decision: string; note: string; draft_version: number; request_id: string }) =>
     client.post(prefix + '/runs/' + id + '/reviews', data),
-  retry: (id: string) => client.post(prefix + '/runs/' + id + '/retry', { request_id: crypto.randomUUID() }),
+  retry: (id: string, request_id: string = crypto.randomUUID()) => client.post(prefix + '/runs/' + id + '/retry', { request_id }),
 };

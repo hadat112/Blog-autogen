@@ -22,6 +22,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
   const pathKey = location.pathname.substring(1) || 'dashboard';
   const activeTab = titleByPath[pathKey] || pathKey;
+  const isStudio = location.pathname.replace(/\/+$/, '') === '/story-studio';
 
   useEffect(() => {
     // Check local storage first, then system preference
@@ -92,8 +93,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           </div>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 pb-8 md:p-8">
-          <div className="max-w-7xl mx-auto w-full">
+        <main className={isStudio ? 'min-h-0 flex-1 overflow-hidden p-2 md:p-4' : 'min-h-0 flex-1 overflow-y-auto p-4 pb-8 md:p-8'}>
+          <div className={'max-w-7xl mx-auto w-full' + (isStudio ? ' h-full min-h-0' : '')}>
             {children}
           </div>
         </main>

@@ -58,12 +58,14 @@ test('create a story and request a revision from the reader', async ({ page }) =
     return route.fulfill({ json: run() });
   });
   await page.goto('/#/story-studio');
-  await page.getByLabel('Story idea').fill('Two sisters reunite');
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Two sisters reunite');
+  await page.getByRole('button', { name: 'Writing options' }).click();
   await page.getByLabel('Target words').fill('700');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.getByRole('button', { name: 'Write story', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'A warmer ending' })).toBeVisible();
-  await page.getByLabel('Revision note').fill('Make the ending warmer');
-  await page.getByRole('button', { name: 'Request revision' }).click();
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Make the ending warmer');
+  await page.getByRole('button', { name: 'Send revision' }).click();
   await expect.poll(() => revisionNote).toBe('Make the ending warmer');
 });
 
@@ -88,14 +90,16 @@ test('real provider workflow reaches an approved draft', async ({ page }) => {
   const savedRun = process.env.STUDIO_REAL_SMOKE_RUN;
   await page.goto('http://127.0.0.1:8000/#/story-studio' + (savedRun ? '?run=' + savedRun : ''));
   if (!savedRun) {
-  await page.getByLabel('Story idea').fill('A retired teacher sees her former pupil leaving an empty chair at a village gathering. Write an original warm mystery with a convincing explanation and a hopeful ending.');
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill('A retired teacher sees her former pupil leaving an empty chair at a village gathering. Write an original warm mystery with a convincing explanation and a hopeful ending.');
+  await page.getByRole('button', { name: 'Writing options' }).click();
   await page.getByLabel('Target words').fill('700');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.getByRole('button', { name: 'Write story', exact: true }).click();
   await expect(page).toHaveURL(/run=/);
   }
   let retries = 0;
   await expect.poll(async () => {
-    if (await page.getByRole('button', { name: 'Approve draft' }).isVisible()) return true;
+    if (await page.getByRole('button', { name: 'Approve draft' }).isEnabled()) return true;
     const retry = page.getByRole('button', { name: 'Retry saved run' });
     if (await retry.isVisible()) {
       if (retries >= 3) throw new Error('Real provider failed after three explicit retries');
@@ -139,6 +143,7 @@ test('correct embedding configuration and retry the failed build', async ({ page
     return route.fulfill({ status: 404, json: { detail: 'Unexpected request' } });
   });
   await page.goto('/#/story-studio');
+  await page.getByRole('button', { name: 'AI settings' }).click();
   await page.getByLabel('Multilingual embedding model').fill('correct-model');
   await page.getByRole('button', { name: 'Save settings' }).click();
   await page.getByRole('button', { name: 'Retry index build' }).click();
@@ -167,4 +172,102 @@ test('copy title, content and hook independently', async ({ page }) => {
   await expect(hookPanel).toContainText(hook);
   await hookPanel.getByRole('button', { name: 'Copy hook', exact: true }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(hook);
+});
+
+for (const viewport of [{ width: 1440, height: 900, path: '/story-studio' },
+  { width: 390, height: 700, path: '/story-studio' }, { width: 1440, height: 900, path: '/story-studio/' }]) {
+  test(`long story scrolls independently with approval visible at ${viewport.width}${viewport.path.endsWith('/') ? ' with trailing slash' : ''}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    let approved = false;
+    const story = 'An unexpected letter.\n\n' + Array.from({ length: 100 }, (_, i) =>
+      `Paragraph ${i + 1}. The sisters sat by the window and remembered the years they had spent apart.`).join('\n\n');
+    const run = () => ({ id: 'long', status: approved ? 'approved' : 'awaiting_review', step: 'review', draft_version: 1,
+      payload: { brief: 'A family letter', language: 'English', target_words: 9000 },
+      revisions: [{ version: 1, content: { title: 'The letter at the window', story, caption: 'An unexpected letter.' } }],
+      audit: [], attempts: [] });
+    await page.route('**/accounts', route => route.fulfill({ json: [] }));
+    await page.route('**/api/story-studio/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/status')) return route.fulfill({ json: { settings: {}, active_index_version: 'idx' } });
+      if (path.endsWith('/reviews')) approved = true;
+      return route.fulfill({ json: path.endsWith('/runs') ? [run()] : run() });
+    });
+    await page.goto('/#' + viewport.path + '?run=long');
+    const reader = page.getByRole('region', { name: 'Story conversation', exact: true });
+    const approve = page.getByRole('button', { name: 'Approve draft' });
+    await expect(reader).toBeVisible();
+    await expect(approve).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => reader.evaluate(el => el.scrollHeight > el.clientHeight + 1000)).toBe(true);
+    await page.screenshot({ path: `/private/tmp/studio-chat-top-${viewport.width}.png`, fullPage: true });
+    const before = await approve.boundingBox();
+    await reader.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(approve).toBeInViewport({ ratio: 1 });
+    expect((await approve.boundingBox())?.y).toBe(before?.y);
+    expect(await page.locator('main').evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: `/private/tmp/studio-chat-${viewport.width}.png`, fullPage: true });
+    await approve.click();
+    await expect.poll(() => approved).toBe(true);
+  });
+}
+
+test('composer keeps unsent messages per story and sends Enter but not Shift Enter or IME', async ({ page }) => {
+  const requests: string[] = [];
+  const requestIds: string[] = [];
+  const run = (id: string) => ({ id, status: 'awaiting_review', step: 'review', draft_version: 1,
+    payload: { brief: id === 'one' ? 'First family' : 'Second family', language: 'English', target_words: 700 },
+    revisions: [{ version: 1, content: { title: id, story: 'The letter arrived.' } }] });
+  await page.route('**/accounts', route => route.fulfill({ json: [] }));
+  await page.route('**/api/story-studio/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { settings: {}, active_index_version: 'idx' } });
+    if (path.endsWith('/reviews')) {
+      requests.push(route.request().postDataJSON().note);
+      requestIds.push(route.request().postDataJSON().request_id);
+      return route.fulfill({ status: 503, json: { detail: 'Temporary interruption' } });
+    }
+    return route.fulfill({ json: path.endsWith('/runs') ? [run('one'), run('two')] : run(path.split('/').at(-1)!) });
+  });
+  await page.goto('/#/story-studio?run=one');
+  const message = page.getByRole('textbox', { name: 'Message', exact: true });
+  await message.fill('Give her a warmer welcome');
+  await page.getByRole('button', { name: /Second family/ }).click();
+  await expect(message).toHaveValue('');
+  await message.fill('Make the second story shorter');
+  await page.getByRole('button', { name: /First family/ }).click();
+  await expect(message).toHaveValue('Give her a warmer welcome');
+  await message.press('Shift+Enter');
+  await expect(message).toHaveValue('Give her a warmer welcome\n');
+  await message.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  expect(requests).toEqual([]);
+  await message.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Temporary interruption');
+  await expect(message).toHaveValue('Give her a warmer welcome\n');
+  expect(requests).toEqual(['Give her a warmer welcome']);
+  await message.evaluate(element => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  await expect.poll(() => requests.length).toBe(2);
+  await expect(page.getByRole('alert')).toContainText('Temporary interruption');
+  expect(requestIds[1]).toBe(requestIds[0]);
+  await expect(message).toHaveValue('Give her a warmer welcome\n');
+});
+
+test('writing options modal closes with Escape and returns keyboard focus', async ({ page }) => {
+  await page.route('**/accounts', route => route.fulfill({ json: [] }));
+  await page.route('**/api/story-studio/**', route => route.fulfill({ json:
+    new URL(route.request().url()).pathname.endsWith('/status') ? { settings: {}, active_index_version: 'idx' } : [] }));
+  await page.goto('/#/story-studio');
+  const options = page.getByRole('button', { name: 'Writing options' });
+  await options.click();
+  await expect(page.getByRole('dialog', { name: 'Writing options' })).toBeVisible();
+  await expect(page.getByLabel('Target words')).toHaveValue('3000');
+  await page.getByLabel('Language', { exact: true }).fill('Vietnamese');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(options).toBeFocused();
+  await options.click();
+  await expect(page.getByLabel('Language', { exact: true })).toHaveValue('Vietnamese');
 });
