@@ -4,6 +4,9 @@ export interface StudioDraft {
   title: string;
   story: string;
   caption?: string;
+  hook?: string;
+  part_1?: string;
+  part_2?: string;
   qa?: { status: string; issues: { field?: "title" | "hook"; code: string; quote: string; reason: string; fix: string }[] };
   hook_qa?: { question: string; issue: string };
   source_matches?: { id: string; title: string; summary: string; score: number }[];

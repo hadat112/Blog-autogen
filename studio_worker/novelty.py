@@ -108,7 +108,7 @@ class NoveltyPlanner:
         for start in range(0, len(ids), 400):
             rows.extend(self.db.execute(select(StudioRevision.id, StudioRevision.run_id,
                 StudioRevision.content['novelty_record'], StudioRevision.content['outline'],
-                StudioRevision.content['title'], StudioRevision.content['caption']
+                StudioRevision.content['title'], StudioRevision.content['caption'], StudioRevision.content['hook']
             ).where(StudioRevision.id.in_(ids[start:start + 400]))).all())
         by_id = {row[0]: row for row in rows}
         records = []
@@ -116,7 +116,8 @@ class NoveltyPlanner:
             row = by_id.get(revision_id)
             if row is None:
                 continue
-            _, run_id, record, outline, title, hook = row
+            _, run_id, record, outline, title, caption, hook = row
+            hook = hook or str(caption or '').split('\n\n')[0]
             record = record if isinstance(record, dict) else {}
             fingerprint = record.get('fingerprint')
             if not isinstance(fingerprint, dict):
@@ -263,7 +264,10 @@ class NoveltyPlanner:
                     'Keep its central conflict and resolution; use the abstract techniques for storytelling, '
                     'not source plot copying. Write three different strong hooks in the requested output language. '
                     'Return {"outline":"concise plot including resolution","hooks":["first","second","third"],'
-                    '"selected_hook":0,"fingerprint":' + FINGERPRINT_SCHEMA + '}. '
+                    '"selected_hook":0,"part_1_cliffhanger":"specific unresolved turning point near '
+                    'part_1_target_words, before the final reveal","fingerprint":' + FINGERPRINT_SCHEMA + '}. '
+                    'Plan Part 1 to start with the selected hook and build to that cliffhanger around the '
+                    'requested Part 1 length. The remaining Part 2 must continue and resolve the full plot. '
                     'selected_hook is an integer from zero to two. The fingerprint must faithfully describe '
                     'the final outline in concise English; each field one short sentence and three to five short events.',
                     {'brief': brief, 'idea': idea['fingerprint'], 'techniques': techniques})

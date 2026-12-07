@@ -409,6 +409,8 @@ Title and hook are checked by an independent reviewer call with a fresh context 
 
 New stories first generate three concise plot ideas, compare their fingerprints against saved Studio history and source summaries, and choose an angle automatically. The outline receives another comparison before long-form writing, with at most two regeneration rounds. Plot/structure overlap, topic fit, coherence, drama and recent motif frequency are stored in internal metrics; similarity is a heuristic, not a guarantee of originality. Human revisions keep the current plot unless the revision note requests changes. Older stories join the comparison through their existing outlines; missing history embeddings are cached lazily during the next generation. The independent title/hook QA remains blind to all planning history.
 
+New stories are composed as Part 1 and Part 2. Part 1 begins with the hook, aims for 1,000 words and ends at a planned cliffhanger for a Facebook caption; shorter total targets reduce the first installment to leave room for the continuation. **Copy Part 1** copies that first installment. **Content / Copy content** keeps the complete story including both parts. Older stories show a labeled local opening excerpt until a new version is requested. Hook repairs synchronize the caption and full story while preserving Part 2.
+
 For a local trace viewer, start Phoenix in its own tool environment and pass its OTLP endpoint to the application.
 
 ```sh

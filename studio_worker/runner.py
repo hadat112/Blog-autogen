@@ -12,7 +12,8 @@ from studio_worker.providers import StudioProvider
 from studio_worker.retrieval import rank_entries
 from studio_worker.graph import create_graph, create_opening_graph
 from studio_worker.prompts import build_messages, build_opening_review
-from studio_worker.outputs import validate_outline, compose_draft, opening_view, validate_opening_qa, apply_opening_repair
+from studio_worker.outputs import (validate_outline, compose_story_parts, opening_view, validate_opening_qa,
+                                   apply_opening_repair, first_part_target, validate_story_parts)
 from studio_worker.novelty import NoveltyPlanner
 
 
@@ -43,9 +44,12 @@ def run_story(db, run_id):
     revision = run.draft_version
     novelty = NoveltyPlanner(db, run, index, provider, embedding_provider, revision)
     writing_brief = {key: run.payload[key] for key in ("brief", "language", "target_words") if key in run.payload}
+    writing_brief['part_1_target_words'] = first_part_target(run.payload['target_words'])
     note = ""
     previous_content = store.revisions(run.id)[-1].content if revision else None
-    previous_draft = {key: previous_content[key] for key in ('title', 'story', 'caption') if key in previous_content} if previous_content else None
+    previous_draft = {key: previous_content[key] for key in ('title', 'story') if key in previous_content} if previous_content else None
+    if previous_draft:
+        previous_draft['hook'] = opening_view(previous_content)['hook']
     if revision:
         last_review = db.scalars(select(StudioAudit).where(
             StudioAudit.run_id == run.id, StudioAudit.event == "reviewed"
@@ -117,7 +121,9 @@ def run_story(db, run_id):
             "where the user's revision note explicitly requires changes. The selected hook must "
             "remain faithful to that same story. Use abstract techniques only to improve presentation. "
             'Produce this exact structure: {"outline":"short plot with resolution",'
-            '"hooks":["first opening","second opening","third opening"],"selected_hook":0}. '
+            '"hooks":["first opening","second opening","third opening"],"selected_hook":0,'
+            '"part_1_cliffhanger":"specific unresolved turning point near the requested Part 1 length"}. '
+            "Plan a suspenseful Part 1 breakpoint using events from this same story, and resolve it in Part 2. "
             "Hooks must be exactly three strings and selected_hook must be an integer from zero to two."
         ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft})
         outline = validate_outline(outline)
@@ -126,13 +132,19 @@ def run_story(db, run_id):
         record, metrics = novelty.record(outline, plan['assessment'] if plan else None,
                                          plan['round'] if plan else 0, preserve_plot=bool(revision))
         draft = ask("draft", (
-            "Write a complete original story continuing the selected hook in the requested language and target word count. "
+            "Write a complete original story in two connected parts, in the requested language. "
+            "The total length of both parts together should match target_words. "
+            "Part 1 should match part_1_target_words (normally about 1000 words, aim within 10%). "
+            "Start Part 1 with the selected hook verbatim, build the central conflict and stop at the planned "
+            "cliffhanger: a concrete unresolved reveal, confrontation or consequential decision. "
+            "End on a complete suspenseful sentence, before revealing its answer. Part 2 continues immediately "
+            "from that moment and delivers the full resolution. Do not summarize or repeat Part 1 in Part 2. "
             "For a revision, preserve the existing story except where the user's note requires changes. "
-            "Use the selected opening and resolve its specific curiosity. Keep relationships and "
-            "timeline consistent. Return title, story, caption. Caption is a verbatim opening prefix. "
+            "Keep relationships and timeline consistent. Return exactly title, part_1 and part_2 as JSON strings. "
+            "Do not put part labels, a title, Markdown or a to-be-continued footer inside the story text. "
             + TITLE_GUIDANCE
         ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
-        return {"outline": outline, "draft": compose_draft(outline, draft), "repairs": 0,
+        return {"outline": outline, "draft": compose_story_parts(outline, draft, run.payload['target_words']), "repairs": 0,
                 'novelty_record': record, 'novelty_metrics': metrics}
     def opening_qa(state):
         opening = opening_view(state["draft"])
@@ -144,15 +156,27 @@ def run_story(db, run_id):
         return {'qa': {'status': 'issues' if issues else 'pass', 'issues': issues},
                 'independent_qa': independent_qa, 'opening_repetition': matches}
     def repair(state):
+        opening = opening_view(state['draft'])
+        limits = {}
+        if 'part_1' in state['draft']:
+            target = first_part_target(run.payload['target_words'])
+            body_words = len(state['draft']['part_1'].split()) - len(opening['hook'].split())
+            limits = {'min_words': max(1, int(target * .8) - body_words),
+                      'max_words': max(2, int(target * 1.2) - body_words)}
         result = ask("repair_opening", (
             "Improve only this title and opening hook using the editor's specific feedback. "
             "Preserve the hook's facts, characters, tense, point of view and transition into the existing story. "
             "The plot is context for truthfulness; do not invent events absent from it or spoil its resolution. "
+            "Keep the hook concise and respect hook_word_limits when supplied; return only the opening hook, "
+            "not the full first installment. "
             'Return exactly {"title":"improved title","hook":"improved opening"}. '
             + TITLE_GUIDANCE
-        ), {**opening_view(state["draft"]), "qa": state["qa"],
+        ), {**opening, "qa": state["qa"], 'hook_word_limits': limits,
             "plot": state["outline"]["outline"], "language": run.payload["language"]})
-        return {"draft": apply_opening_repair(state["draft"], result),
+        repaired = apply_opening_repair(state['draft'], result)
+        if 'part_1' in repaired:
+            validate_story_parts(repaired, run.payload['target_words'])
+        return {"draft": repaired,
                 "repairs": state.get("repairs", 0) + 1}
     graph = create_opening_graph(
         cached("retrieve", retrieve), cached("write", write),
@@ -168,6 +192,8 @@ def run_story(db, run_id):
         else:
             result = compiled.invoke(None if snapshot.values else {"run_id": run.id}, config)
         if result.get("draft"):
+            if 'part_1' in result['draft']:
+                validate_story_parts(result['draft'], run.payload['target_words'])
             store.save_draft(run.id, {
                 **result["draft"], "outline": result.get("outline"),
                 "qa": result.get("qa"), "repairs": result.get("repairs", 0),

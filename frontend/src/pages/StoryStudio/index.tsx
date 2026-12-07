@@ -11,6 +11,7 @@ import { Textarea } from '../../components/ui/Textarea';
 import { CopyButton } from '../../components/ui/CopyButton';
 import { StudioDialog } from './StudioDialog';
 import { StudioSettings } from './StudioSettings';
+import { legacyFirstPart } from './storyParts';
 
 export default function StoryStudio() {
   const cache = useQueryClient();
@@ -52,8 +53,9 @@ export default function StoryStudio() {
   const isPublished = run?.status === 'published';
   const postCreated = isPublished || run?.status === 'wordpress_created';
   const publishing = publishingNow || run?.status === 'publishing';
-  const hook = draft?.caption?.trim() && draft.story.startsWith(draft.caption)
-    ? draft.caption : draft?.story.split(/\n\s*\n/)[0] || '';
+  const hasParts = !!draft?.part_1?.trim() && draft.story.startsWith(draft.part_1);
+  const part1 = hasParts ? draft!.part_1! : draft ? legacyFirstPart(draft.story) : '';
+  const part1Words = part1.match(/\S+/gu)?.length || 0;
   const validOptions = !!selectedPipeline && Number.isInteger(words) && words >= 1 && words <= 10000;
   const canSend = !pending && !!message.trim() && (runId ? canRevise : !!status.data?.active_index_version && validOptions);
   const revisionMessages = run?.audit?.flatMap(event => {
@@ -190,12 +192,13 @@ export default function StoryStudio() {
                   <div className="flex items-center justify-between gap-3"><span className="text-xs font-medium text-content-secondary">TITLE</span><CopyButton label="Copy title" value={draft.title} /></div>
                   <h1 className="text-2xl font-semibold leading-snug tracking-tight sm:text-3xl">{draft.title}</h1>
                 </header>
-                <section aria-label="Hook" className="space-y-2 rounded-xl border border-accent/15 bg-accent/5 p-4">
-                  <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-medium">Hook</h2><CopyButton label="Copy hook" value={hook} /></div>
-                  <p className="whitespace-pre-wrap leading-7">{hook}</p>
+                <section aria-label="Part 1" className="space-y-3 rounded-xl border border-accent/15 bg-accent/5 p-4">
+                  <div className="flex items-center justify-between gap-3"><div><h2 className="text-sm font-medium">Part 1</h2><p className="mt-1 text-xs text-content-secondary">Facebook caption · {part1Words.toLocaleString()} words</p></div><CopyButton label="Copy Part 1" value={part1} /></div>
+                  {!hasParts && <p className="text-xs text-content-secondary">Opening excerpt from an earlier story. New versions include a planned cliffhanger.</p>}
+                  <div role="region" aria-label="Part 1 text" tabIndex={0} className="max-h-80 overflow-y-auto overscroll-contain whitespace-pre-wrap pr-2 leading-7 focus-visible:outline focus-visible:outline-accent">{part1}</div>
                 </section>
                 <section aria-label="Content" className="space-y-3">
-                  <div className="flex items-center justify-between gap-3"><h2 className="text-xs font-medium text-content-secondary">CONTENT</h2><CopyButton label="Copy content" value={draft.story} /></div>
+                  <div className="flex items-center justify-between gap-3"><h2 className="text-xs font-medium text-content-secondary">CONTENT · FULL STORY</h2><CopyButton label="Copy content" value={draft.story} /></div>
                   <div className="whitespace-pre-wrap text-[17px] leading-8">{draft.story}</div>
                 </section>
               </article>}

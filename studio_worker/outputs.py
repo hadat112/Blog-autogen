@@ -2,6 +2,9 @@
 
 
 def opening_view(draft):
+    explicit_hook = draft.get('hook')
+    if isinstance(explicit_hook, str) and explicit_hook.strip() and draft['story'].startswith(explicit_hook):
+        return {'title': draft['title'], 'hook': explicit_hook}
     hook = draft.get("caption")
     if not isinstance(hook, str) or not hook.strip() or not draft["story"].startswith(hook):
         hook = draft["story"].split("\n\n")[0]
@@ -33,8 +36,48 @@ def apply_opening_repair(draft, result):
     old_hook = opening_view(draft)["hook"]
     hook = result["hook"].strip()
     # Slice the exact prefix once; never search/replace occurrences in the body.
-    return {**draft, "title": result["title"].strip(), "caption": hook,
-            "story": hook + draft["story"][len(old_hook):]}
+    updated = {**draft, "title": result["title"].strip(), "caption": hook,
+               "story": hook + draft["story"][len(old_hook):]}
+    if 'part_1' in draft:
+        if not draft['part_1'].startswith(old_hook):
+            raise ValueError('The saved hook must start Part 1')
+        updated['hook'] = hook
+        updated['part_1'] = hook + draft['part_1'][len(old_hook):]
+        updated['caption'] = updated['part_1']
+    return updated
+
+
+def first_part_target(total_words):
+    return max(1, min(1000, int(total_words) * 2 // 3))
+
+
+def validate_story_parts(draft, target_words):
+    part_1, part_2 = draft.get('part_1'), draft.get('part_2')
+    if not all(isinstance(part, str) and part.strip() for part in (part_1, part_2)):
+        raise ValueError('The story requires nonempty Part 1 and Part 2')
+    if draft['story'] != part_1 + '\n\n' + part_2 or draft.get('caption') != part_1:
+        raise ValueError('Part 1 must be the exact caption and prefix of the complete story')
+    hook = draft.get('hook')
+    if not isinstance(hook, str) or not hook.strip() or not part_1.startswith(hook):
+        raise ValueError('Part 1 must begin with the selected hook')
+    target = first_part_target(target_words)
+    if not max(1, int(target * .8)) <= len(part_1.split()) <= max(2, int(target * 1.2)):
+        raise ValueError(f'Part 1 must be approximately {target} words')
+    return draft
+
+
+def compose_story_parts(outline, result, target_words):
+    if not isinstance(result, dict) or not all(
+        isinstance(result.get(field), str) and result[field].strip() for field in ('title', 'part_1', 'part_2')
+    ):
+        raise ValueError('Writer must return title, part_1 and part_2')
+    hook = outline['hooks'][outline['selected_hook']]
+    part_1, part_2 = result['part_1'].strip(), result['part_2'].strip()
+    if not part_1.startswith(hook):
+        part_1 = hook + '\n\n' + part_1
+    draft = {'title': result['title'].strip(), 'hook': hook, 'part_1': part_1, 'part_2': part_2,
+             'story': part_1 + '\n\n' + part_2, 'caption': part_1}
+    return validate_story_parts(draft, target_words)
 
 
 def validate_outline(value):
