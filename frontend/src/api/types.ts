@@ -105,7 +105,7 @@ export interface ContentDraft {
   id: string;
   pipeline_id?: string | null;
   wp_account_id?: string | null;
-  kind: 'rewrite' | 'generated' | 'text_story' | 'manual' | 'article_workflow' | 'article_v1' | 'article_v2';
+  kind: 'rewrite' | 'generated' | 'text_story' | 'manual' | 'article_workflow' | 'article_v1' | 'article_v2' | 'studio';
   source_url?: string | null;
   language?: string | null;
   title: string;

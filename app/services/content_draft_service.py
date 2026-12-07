@@ -65,6 +65,8 @@ class ContentDraftService:
         draft = self.get(draft_id)
         if not draft:
             return None
+        if draft.kind == "studio":
+            raise ValueError("Revise this story in Story Studio; its publication copy is immutable")
         if draft.state not in EDITABLE_STATES:
             raise ValueError(f"Draft cannot be edited while state is {draft.state}")
         if draft.version != data.version:
@@ -87,6 +89,8 @@ class ContentDraftService:
         draft = self.get(draft_id)
         if not draft:
             return False
+        if draft.kind == "studio":
+            raise ValueError("Studio publication records must be retained for duplicate prevention")
         if draft.state in {"publishing", "wordpress_created"}:
             raise ValueError("Publishing or published drafts cannot be deleted")
         upload = draft.image_source if draft.image_kind == "upload" else None

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUp, Check, History, LoaderCircle, Plus, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { ArrowUp, ExternalLink, History, LoaderCircle, Plus, Send, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { studio } from '../../api/storyStudio';
+import { getPipelines } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
+import { Select } from '../../components/ui/Select';
 import { Textarea } from '../../components/ui/Textarea';
 import { CopyButton } from '../../components/ui/CopyButton';
 import { StudioDialog } from './StudioDialog';
@@ -16,7 +18,9 @@ export default function StoryStudio() {
   const runId = params.get('run') || '';
   const [page, setPage] = useState(1);
   const [messages, setMessages] = useState<Record<string, string>>({});
-  const [language, setLanguage] = useState('English');
+  const [pipelineId, setPipelineId] = useState('');
+  const [legacyPipelines, setLegacyPipelines] = useState<Record<string, string>>({});
+  const [publishingNow, setPublishingNow] = useState(false);
   const [words, setWords] = useState(3000);
   const [modal, setModal] = useState<'options' | 'settings' | 'history' | null>(null);
   const [error, setError] = useState('');
@@ -29,17 +33,28 @@ export default function StoryStudio() {
   const messageKey = runId || 'new';
   const message = messages[messageKey] || '';
   const status = useQuery({ queryKey: ['studio-status'], queryFn: studio.status, refetchInterval: 3000 });
+  const pipelines = useQuery({ queryKey: ['pipelines', 'available'], queryFn: () => getPipelines(true).then(result => result.data) });
   const history = useQuery({ queryKey: ['studio-runs', page], queryFn: () => studio.runs(page), refetchInterval: 3000 });
   const detail = useQuery({ queryKey: ['studio-run', runId], queryFn: () => studio.run(runId), enabled: !!runId,
-    refetchInterval: query => ['queued', 'running'].includes(query.state.data?.status || '') ? 2000 : false });
+    refetchInterval: query => ['queued', 'running', 'publishing'].includes(query.state.data?.status || '') ? 2000 : false });
   const run = detail.data;
   const revision = run?.revisions?.at(-1);
   const draft = revision?.content;
   const working = !!run && ['queued', 'running'].includes(run.status);
-  const canRevise = !!draft && run?.status === 'awaiting_review';
+  const canRevise = !!draft && ['awaiting_review', 'publish_failed'].includes(run?.status || '');
+  const pinnedPipelineId = run?.payload.pipeline_id || run?.publication?.pipeline_id;
+  const activePipelineId = runId ? pinnedPipelineId || legacyPipelines[runId] || '' : pipelineId;
+  const availablePipelines = (pipelines.data || []).filter(pipeline => pipeline.is_active && pipeline.language?.trim() && pipeline.step_accounts?.wp
+    && (!runId || pinnedPipelineId || pipeline.language.trim().toLowerCase() === run?.payload.language.trim().toLowerCase()));
+  const selectedPipeline = availablePipelines.find(pipeline => pipeline.id === activePipelineId);
+  const pipelineName = run?.payload.pipeline_snapshot?.name || run?.publication?.pipeline_name || selectedPipeline?.name;
+  const canPublish = !!draft && ['awaiting_review', 'approved', 'publish_failed'].includes(run?.status || '');
+  const isPublished = run?.status === 'published';
+  const postCreated = isPublished || run?.status === 'wordpress_created';
+  const publishing = publishingNow || run?.status === 'publishing';
   const hook = draft?.caption?.trim() && draft.story.startsWith(draft.caption)
     ? draft.caption : draft?.story.split(/\n\s*\n/)[0] || '';
-  const validOptions = !!language.trim() && Number.isInteger(words) && words >= 1 && words <= 10000;
+  const validOptions = !!selectedPipeline && Number.isInteger(words) && words >= 1 && words <= 10000;
   const canSend = !pending && !!message.trim() && (runId ? canRevise : !!status.data?.active_index_version && validOptions);
   const revisionMessages = run?.audit?.flatMap(event => {
     const data = event.data as { decision?: string; note?: string; draft_version?: number } | null;
@@ -78,17 +93,42 @@ export default function StoryStudio() {
     const text = message.trim();
     const key = messageKey;
     const signature = JSON.stringify(runId ? { runId, version: run?.draft_version, text }
-      : { text, language, words });
+      : { text, pipelineId, words });
     await perform(signature, async requestId => {
       if (runId && run) {
         await studio.review(run.id, { decision: 'revise', note: text, draft_version: run.draft_version, request_id: requestId });
       } else {
-        const created = await studio.start({ brief: text, language, target_words: words, request_id: requestId });
+        const created = await studio.start({ brief: text, pipeline_id: pipelineId, target_words: words, request_id: requestId });
         setParams({ run: created.id });
       }
       setMessages(previous => ({ ...previous, [key]: '' }));
     });
   }
+  async function publishStory() {
+    if (!run || !canPublish || busy.current) return;
+    if (!activePipelineId) { setModal('options'); return; }
+    setPublishingNow(true);
+    try {
+      await perform(`publish:${run.id}:${run.draft_version}:${activePipelineId}`, async requestId => {
+        const result = await studio.publish(run.id, { draft_version: run.draft_version, pipeline_id: activePipelineId, request_id: requestId });
+        cache.setQueryData(['studio-run', run.id], (previous: typeof run) => previous ? { ...previous, ...result.data } : result.data);
+      });
+    } finally { setPublishingNow(false); }
+  }
+  const pipelineControl = <label className="block min-w-0 text-sm">
+    <span className="sr-only">Pipeline</span>
+    <Select aria-label="Pipeline" className="h-8 min-w-0 truncate py-1 text-xs" value={activePipelineId}
+      disabled={!!pinnedPipelineId || pending || pipelines.isPending || (!!runId && !run)}
+      onChange={event => {
+        const value = event.currentTarget.value;
+        if (runId) setLegacyPipelines(previous => ({ ...previous, [runId]: value }));
+        else setPipelineId(value);
+      }}>
+      <option value="">{pipelines.isPending ? 'Loading pipelines…' : 'Choose pipeline'}</option>
+      {pinnedPipelineId && !selectedPipeline && <option value={pinnedPipelineId}>{pipelineName || 'Saved pipeline'} · {run?.payload.language}</option>}
+      {availablePipelines.map(pipeline => <option key={pipeline.id} value={pipeline.id}>{pipeline.name} · {pipeline.language}</option>)}
+    </Select>
+  </label>;
   const recentStories = <div className="flex min-h-0 flex-1 flex-col gap-3">
     <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain">
       {history.data?.map(item => <button key={item.id} aria-current={item.id === runId ? 'page' : undefined}
@@ -110,7 +150,7 @@ export default function StoryStudio() {
       <div className="flex min-w-0 items-center gap-2">
         <Button size="sm" variant="outline" disabled={pending} onClick={() => { selectRun(''); input.current?.focus(); }}><Plus size={15} className="mr-1.5" />New story</Button>
         <Button size="icon" variant="ghost" className="md:hidden" aria-label="History" onClick={() => setModal('history')}><History size={18} /></Button>
-        <span className="hidden truncate text-xs text-content-secondary lg:block">{run ? `${run.payload.language} · ${run.payload.target_words.toLocaleString()} words` : 'Your writing desk'}</span>
+        <span className="hidden truncate text-xs text-content-secondary lg:block">{run ? `${pipelineName || run.payload.language} · ${run.payload.target_words.toLocaleString()} words` : 'Your writing desk'}</span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <Button size="icon" variant="ghost" aria-label="Writing options" title="Writing options" onClick={() => setModal('options')}><SlidersHorizontal size={18} /></Button>
@@ -141,10 +181,10 @@ export default function StoryStudio() {
               </div>)}
               <div className="flex items-center gap-2 text-xs text-content-secondary">
                 {working ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} className="text-accent" />}
-                {working ? 'Writing story…' : run.status === 'approved' ? 'approved · Final draft' : canRevise ? `Ready to review · Version ${revision?.version}` : run.status}
+                {working ? 'Writing story…' : publishing ? 'Publishing to WordPress…' : isPublished ? 'Published · Final story' : postCreated ? 'Post created in WordPress' : canRevise ? `Ready to publish · Version ${revision?.version}` : run.status}
               </div>
-              {run.error && <div role="alert" className="space-y-2 rounded-xl border border-border-default p-4 text-sm"><p>Could not finish this story. Your saved work is safe.</p>
-                <Button variant="outline" disabled={pending} onClick={() => perform(`retry:${run.id}`, requestId => studio.retry(run.id, requestId))}>Retry saved run</Button></div>}
+              {run.error && <div role="alert" className="space-y-2 rounded-xl border border-border-default p-4 text-sm"><p>{run.status.startsWith('publish_') ? run.error : 'Could not finish this story. Your saved work is safe.'}</p>
+                {run.status === 'failed' && <Button variant="outline" disabled={pending} onClick={() => perform(`retry:${run.id}`, requestId => studio.retry(run.id, requestId))}>Retry saved run</Button>}</div>}
               {draft && <article ref={response} className="space-y-6 break-words pb-3">
                 <header className="space-y-3">
                   <div className="flex items-center justify-between gap-3"><span className="text-xs font-medium text-content-secondary">TITLE</span><CopyButton label="Copy title" value={draft.title} /></div>
@@ -189,15 +229,13 @@ export default function StoryStudio() {
                   }
                 }}
                 className="min-h-12 max-h-32 resize-none border-0 bg-transparent p-0 text-[15px] leading-6 shadow-none focus-visible:ring-0"
-                placeholder={working ? 'Writing your story…' : run?.status === 'approved' ? 'Draft approved. Start a new story to keep writing.' : run?.status === 'failed' ? 'Retry the saved run to continue.' : runId ? 'What would you like to change?' : 'Tell me your story idea…'} />
+                placeholder={working ? 'Writing your story…' : publishing ? 'Publishing your story…' : postCreated ? 'Post created in WordPress. Start a new story to keep writing.' : run?.status === 'approved' ? 'Ready to publish this approved story.' : run?.status === 'publish_unknown' ? 'Check WordPress to verify the publication result.' : run?.status === 'failed' ? 'Retry the saved run to continue.' : runId ? 'What would you like to change?' : 'Tell me your story idea…'} />
               <div className="mt-2 flex items-center justify-between gap-2">
-                <button type="button" className="min-w-0 truncate rounded-md px-1 py-1 text-xs text-content-secondary hover:text-content-primary focus-visible:outline focus-visible:outline-accent" onClick={() => setModal('options')}>
-                  {run ? `${run.payload.language} · ${run.payload.target_words.toLocaleString()} words` : `${language} · ${words.toLocaleString()} words`}
-                </button>
+                <div className="min-w-0 max-w-56 flex-1">{pipelineControl}</div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {draft && <Button type="button" size="sm" variant="outline" disabled={pending || !canRevise}
-                    onClick={() => perform(`approve:${run!.id}:${run!.draft_version}`, requestId => studio.review(run!.id, { decision: 'approve', note: '', draft_version: run!.draft_version, request_id: requestId }))}>
-                    <Check size={14} className="mr-1" />{run?.status === 'approved' ? 'Approved' : 'Approve draft'}
+                  {draft && <Button type="button" size="sm" variant="outline" disabled={pending || !canPublish}
+                    onClick={() => void publishStory()}>
+                    {publishing ? <LoaderCircle size={14} className="mr-1 animate-spin" /> : <Send size={14} className="mr-1" />}{publishing ? 'Publishing…' : isPublished ? 'Published' : postCreated ? 'Post created' : 'Publish'}
                   </Button>}
                   <Button type="submit" size="icon" aria-label={runId ? 'Send revision' : 'Write story'} title={runId ? 'Send revision' : 'Write story'} disabled={!canSend} className="rounded-xl">
                     {pending ? <LoaderCircle size={17} className="animate-spin" /> : <ArrowUp size={18} />}
@@ -205,17 +243,21 @@ export default function StoryStudio() {
                 </div>
               </div>
             </form>
-            <p id="composer-help" role="status" className="mt-1.5 text-center text-[11px] text-content-tertiary">{working ? 'Writing story… You can keep reading while you wait.' : run?.status === 'approved' ? 'approved · Start a new story whenever you’re ready.' : 'Enter to send · Shift + Enter for a new line'}</p>
+            <p id="composer-help" role="status" className="mt-1.5 text-center text-[11px] text-content-tertiary">{working ? 'Writing story… You can keep reading while you wait.' : publishing ? 'Publishing to WordPress…' : postCreated ? `WordPress status: ${run?.publication?.wp_status || 'created'}.` : run?.status === 'publish_unknown' ? 'Publication result uncertain · Check WordPress before sending again.' : `${run?.payload.target_words || words} words · Enter to send · Shift + Enter for a new line`}
+              {run?.publication?.wp_url && <a className="ml-2 inline-flex items-center gap-1 text-accent underline" href={run.publication.wp_url} target="_blank" rel="noreferrer">Open post<ExternalLink size={11} /></a>}
+            </p>
           </div>
         </footer>
       </div>
     </div>
     {modal === 'options' && <StudioDialog title="Writing options" onClose={() => setModal(null)}>
-      {run && <p className="text-sm leading-6 text-content-secondary">These options apply to your next new story. To change the current draft’s language or length, describe it in your message.</p>}
-      <label className="block space-y-1 text-sm">Language<Input value={language} onChange={event => setLanguage(event.target.value)} /></label>
+      <p className="text-sm leading-6 text-content-secondary">{run ? `This story is written in ${run.payload.language}. Its publishing pipeline must use the same language. Word target changes apply to your next story.` : 'The pipeline supplies the story language and WordPress destination. AI writing uses your Studio AI settings.'}</p>
+      {pipelineControl}
+      {pipelines.isError && <p role="alert" className="text-sm text-status-danger">Could not load pipelines. <button className="underline" onClick={() => pipelines.refetch()}>Reload pipelines</button></p>}
+      {!pipelines.isPending && !availablePipelines.length && !pinnedPipelineId && <p className="text-sm text-content-secondary">No matching publishing pipeline. Add an active pipeline with a language and WordPress account in Pipelines.</p>}
       <label className="block space-y-1 text-sm">Target words<Input type="number" min={1} max={10000} value={words} onChange={event => setWords(Number(event.target.value))} /></label>
-      {!validOptions && <p className="text-sm text-status-danger">Enter a language and a whole-number word target between 1 and 10,000.</p>}
-      <div className="flex justify-end"><Button disabled={!validOptions} onClick={() => setModal(null)}>Done</Button></div>
+      {(!Number.isInteger(words) || words < 1 || words > 10000) && <p className="text-sm text-status-danger">Enter a whole-number word target between 1 and 10,000.</p>}
+      <div className="flex justify-end"><Button onClick={() => setModal(null)}>Done</Button></div>
     </StudioDialog>}
     {modal === 'settings' && <StudioDialog title="AI settings" onClose={() => setModal(null)}><StudioSettings /></StudioDialog>}
     {modal === 'history' && <StudioDialog title="Recent stories" onClose={() => setModal(null)}><div className="flex h-[55dvh] flex-col">{recentStories}</div></StudioDialog>}

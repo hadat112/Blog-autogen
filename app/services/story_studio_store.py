@@ -92,7 +92,7 @@ class StudioStore:
         try:
             result = self.db.execute(update(StudioRun).where(
                 StudioRun.id == run_id, StudioRun.draft_version == draft_version,
-                StudioRun.status == "awaiting_review",
+                StudioRun.status.in_(["awaiting_review", "publish_failed"]),
             ).values(status="approved" if decision == "approve" else "queued",
                      step="approved" if decision == "approve" else "revision",
                      updated_at=datetime.utcnow()))

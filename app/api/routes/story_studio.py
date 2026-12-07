@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.db.models import Account, AppSetting, StudioRun, StudioIndex, StudioAttempt, StudioAudit
 from app.services.story_studio_store import StudioStore, Conflict
 from app.domain.ai_usage import prompt_cache_usage
+from app.services.story_studio_publishing import StudioPublishingService, StudioPublishError, pipeline_snapshot
 
 router = APIRouter(prefix="/api/story-studio", tags=["story-studio"])
 
@@ -27,7 +28,8 @@ class Request(BaseModel):
 
 class Start(Request):
     brief: str = Field(min_length=1, max_length=10000)
-    language: str = Field(min_length=1, max_length=80)
+    language: str | None = Field(default=None, min_length=1, max_length=80)
+    pipeline_id: str | None = None
     target_words: int = Field(gt=0, le=10000)
 
 
@@ -35,6 +37,11 @@ class Review(Request):
     draft_version: int = Field(gt=0)
     decision: Literal["approve", "revise"]
     note: str = Field(default="", max_length=10000)
+
+
+class Publish(Request):
+    draft_version: int = Field(gt=0)
+    pipeline_id: str | None = None
 
 
 def setting(db, key):
@@ -117,9 +124,24 @@ def get_build(index_id: str, db: Session = Depends(get_db)):
 
 @router.post("/runs", status_code=202)
 def start(body: Start, db: Session = Depends(get_db)):
-    if not body.brief.strip() or not body.language.strip():
-        raise HTTPException(422, "Idea and language are required")
+    if not body.brief.strip():
+        raise HTTPException(422, "A story idea is required")
     existing = db.scalar(select(StudioRun).where(StudioRun.request_id == body.request_id))
+    if existing:
+        supplied = {"brief": body.brief, "target_words": body.target_words}
+        supplied.update({"pipeline_id": body.pipeline_id} if body.pipeline_id else {"language": body.language})
+        if any(existing.payload.get(key) != value for key, value in supplied.items()):
+            raise HTTPException(409, "Request ID already used with different input")
+        return serialize(existing)
+    payload = body.model_dump(exclude={"request_id"}, exclude_none=True)
+    if body.pipeline_id:
+        try:
+            snapshot = pipeline_snapshot(db, body.pipeline_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        payload.update(language=snapshot["language"], pipeline_snapshot=snapshot)
+    elif not (body.language or "").strip():
+        raise HTTPException(422, "Choose a pipeline with a story language")
     if not existing:
         heartbeat = setting(db, "studio_worker").get("heartbeat")
         try:
@@ -132,7 +154,7 @@ def start(body: Start, db: Session = Depends(get_db)):
     if not index:
         raise HTTPException(409, "Build a narrative index first")
     try:
-        run = StudioStore(db).create_run(body.request_id, body.model_dump(exclude={"request_id"}), index)
+        run = StudioStore(db).create_run(body.request_id, payload, index)
     except Conflict as exc:
         raise HTTPException(409, str(exc))
     return serialize(run)
@@ -175,6 +197,7 @@ def detail(run_id: str, db: Session = Depends(get_db)):
                                "qa": artifact.get("qa", {})})
     qa_history.sort(key=lambda item: (item["revision"], item["iteration"]))
     return {**serialize(run), "usage": usage, "qa_history": qa_history,
+            "publication": (run.artifacts or {}).get("_publication"),
             "versions": (run.artifacts or {}).get("_versions", {}),
             "revisions": [{"version": r.version, "content": r.content} for r in store.revisions(run_id)],
             "attempts": [{"id": a.id, "step": a.step, "model": a.model, "status": a.status,
@@ -197,6 +220,23 @@ def review(run_id: str, body: Review, db: Session = Depends(get_db)):
         raise HTTPException(409, str(exc))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.post("/runs/{run_id}/publish")
+def publish(run_id: str, body: Publish, db: Session = Depends(get_db)):
+    try:
+        run = StudioPublishingService(db).publish(run_id, body.draft_version, body.request_id, body.pipeline_id)
+    except LookupError as exc:
+        raise HTTPException(404, "Run not found") from exc
+    except Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except StudioPublishError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    from studio_worker.runner import sync_review_decisions
+    sync_review_decisions(db, run_id)
+    return {**serialize(run), "publication": (run.artifacts or {}).get("_publication")}
 
 
 @router.post("/runs/{run_id}/retry")

@@ -127,6 +127,8 @@ def heartbeat_loop():
 
 
 def recover_interrupted(db):
+    from app.services.story_studio_publishing import recover_studio_publications
+    recover_studio_publications(db)
     db.execute(update(StudioAttempt).where(StudioAttempt.status == "started").values(
         status="unknown", error="Worker stopped before a response was saved"
     ))

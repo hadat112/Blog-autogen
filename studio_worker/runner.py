@@ -27,7 +27,7 @@ TITLE_GUIDANCE = (
 def run_story(db, run_id):
     store = StudioStore(db)
     run = store.get_run(run_id)
-    if run.status in {"awaiting_review", "approved"}:
+    if run.status in {"awaiting_review", "approved", "publishing", "published", "wordpress_created", "publish_unknown", "publish_failed"}:
         return
     run.artifacts = {**(run.artifacts or {}), "_versions": {"prompt": PROMPT_VERSION, "rubric": RUBRIC_VERSION}}
     db.commit()
@@ -40,6 +40,7 @@ def run_story(db, run_id):
     embedding_provider = provider if writing_account_id == embedding_account_id else StudioProvider(db, embedding_account_id, run.id)
     model = index.settings["embedding_model"]
     revision = run.draft_version
+    writing_brief = {key: run.payload[key] for key in ("brief", "language", "target_words") if key in run.payload}
     note = ""
     previous_draft = store.revisions(run.id)[-1].content if revision else None
     if revision:
@@ -94,7 +95,7 @@ def run_story(db, run_id):
             'Produce this exact structure: {"outline":"short plot with resolution",'
             '"hooks":["first opening","second opening","third opening"],"selected_hook":0}. '
             "Hooks must be exactly three strings and selected_hook must be an integer from zero to two."
-        ), {"brief": run.payload, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft})
+        ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft})
         outline = validate_outline(outline)
         run.artifacts = {**(run.artifacts or {}), outline_key: outline}
         db.commit()
@@ -104,7 +105,7 @@ def run_story(db, run_id):
             "Use the selected opening and resolve its specific curiosity. Keep relationships and "
             "timeline consistent. Return title, story, caption. Caption is a verbatim opening prefix. "
             + TITLE_GUIDANCE
-        ), {"brief": run.payload, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
+        ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
         return {"outline": outline, "draft": compose_draft(outline, draft), "repairs": 0}
     def opening_qa(state):
         opening = opening_view(state["draft"])
