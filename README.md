@@ -407,6 +407,8 @@ The Studio uses a chat workspace: select a pipeline, write an idea in the bottom
 
 Title and hook are checked by an independent reviewer call with a fresh context containing only the title, hook and language. Weak openings receive up to two automatic repairs and a fresh check after each repair; the rest of the story stays unchanged. Remaining editorial issues after the limit are retained in internal diagnostics. The reader shows the final story and revision controls, with provider usage and audit events in collapsed diagnostics. Failed runs can resume saved steps. Existing stories are not rewritten automatically.
 
+New stories first generate three concise plot ideas, compare their fingerprints against saved Studio history and source summaries, and choose an angle automatically. The outline receives another comparison before long-form writing, with at most two regeneration rounds. Plot/structure overlap, topic fit, coherence, drama and recent motif frequency are stored in internal metrics; similarity is a heuristic, not a guarantee of originality. Human revisions keep the current plot unless the revision note requests changes. Older stories join the comparison through their existing outlines; missing history embeddings are cached lazily during the next generation. The independent title/hook QA remains blind to all planning history.
+
 For a local trace viewer, start Phoenix in its own tool environment and pass its OTLP endpoint to the application.
 
 ```sh

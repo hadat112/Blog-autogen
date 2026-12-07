@@ -13,6 +13,7 @@ from studio_worker.retrieval import rank_entries
 from studio_worker.graph import create_graph, create_opening_graph
 from studio_worker.prompts import build_messages, build_opening_review
 from studio_worker.outputs import validate_outline, compose_draft, opening_view, validate_opening_qa, apply_opening_repair
+from studio_worker.novelty import NoveltyPlanner
 
 
 TITLE_GUIDANCE = (
@@ -40,9 +41,11 @@ def run_story(db, run_id):
     embedding_provider = provider if writing_account_id == embedding_account_id else StudioProvider(db, embedding_account_id, run.id)
     model = index.settings["embedding_model"]
     revision = run.draft_version
+    novelty = NoveltyPlanner(db, run, index, provider, embedding_provider, revision)
     writing_brief = {key: run.payload[key] for key in ("brief", "language", "target_words") if key in run.payload}
     note = ""
-    previous_draft = store.revisions(run.id)[-1].content if revision else None
+    previous_content = store.revisions(run.id)[-1].content if revision else None
+    previous_draft = {key: previous_content[key] for key in ('title', 'story', 'caption') if key in previous_content} if previous_content else None
     if revision:
         last_review = db.scalars(select(StudioAudit).where(
             StudioAudit.run_id == run.id, StudioAudit.event == "reviewed"
@@ -66,10 +69,25 @@ def run_story(db, run_id):
                 except Exception as error:
                     span.set_status(Status(StatusCode.ERROR, type(error).__name__))
                     raise
+                for metric in ('score', 'plot_overlap', 'structure_overlap', 'topic_fit', 'coherence',
+                               'drama', 'requires_change', 'exact_match', 'recent_motif_count', 'history_count', 'round'):
+                    value = result.get('novelty_metrics', {}).get(metric)
+                    if isinstance(value, (int, float, bool)):
+                        span.set_attribute('studio.novelty.' + metric, value)
+                if result.get('opening_repetition'):
+                    span.set_attribute('studio.opening_repetition_count', len(result['opening_repetition']))
             run.artifacts = {**(run.artifacts or {}), key: result}
+            metrics = result.get('novelty_metrics', {})
+            compact_metrics = {key: metrics[key] for key in (
+                'version', 'score', 'plot_overlap', 'structure_overlap', 'topic_fit', 'coherence',
+                'drama', 'requires_change', 'exact_match', 'recent_motif_count', 'history_count',
+                'round', 'preserve_plot', 'match_id'
+            ) if key in metrics}
             store._audit(run.id, f"step:{run.id}:{key}", "step_completed", {
                 "step": name, "draft_version": revision + 1, "iteration": state.get("repairs", 0),
                 "prompt_version": PROMPT_VERSION,
+                **({'novelty': compact_metrics} if compact_metrics else {}),
+                **({'opening_repetition': result['opening_repetition']} if result.get('opening_repetition') else {}),
             })
             db.commit()
             return result
@@ -88,10 +106,16 @@ def run_story(db, run_id):
     def write(state):
         outline_key = f"{revision}:outline"
         outline = (run.artifacts or {}).get(outline_key)
+        plan = ((run.artifacts or {}).get(f'{revision}:novelty:selected_plan') or {}).get('value')
+        if outline is None and revision == 0:
+            plan = novelty.saved('selected_plan', lambda: novelty.plan(state['techniques'], writing_brief))
+            outline = plan['outline']
         if outline is None:
             outline = ask("outline", (
-            "Plan an original story for older Facebook readers. Establish a new cast, setting, "
-            "conflict and a satisfying resolution before writing. Use abstract techniques. "
+            "Plan the requested revision of the existing story for older Facebook readers. "
+            "Preserve the existing cast, setting, conflict, event sequence and resolution except "
+            "where the user's revision note explicitly requires changes. The selected hook must "
+            "remain faithful to that same story. Use abstract techniques only to improve presentation. "
             'Produce this exact structure: {"outline":"short plot with resolution",'
             '"hooks":["first opening","second opening","third opening"],"selected_hook":0}. '
             "Hooks must be exactly three strings and selected_hook must be an integer from zero to two."
@@ -99,6 +123,8 @@ def run_story(db, run_id):
         outline = validate_outline(outline)
         run.artifacts = {**(run.artifacts or {}), outline_key: outline}
         db.commit()
+        record, metrics = novelty.record(outline, plan['assessment'] if plan else None,
+                                         plan['round'] if plan else 0, preserve_plot=bool(revision))
         draft = ask("draft", (
             "Write a complete original story continuing the selected hook in the requested language and target word count. "
             "For a revision, preserve the existing story except where the user's note requires changes. "
@@ -106,12 +132,17 @@ def run_story(db, run_id):
             "timeline consistent. Return title, story, caption. Caption is a verbatim opening prefix. "
             + TITLE_GUIDANCE
         ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
-        return {"outline": outline, "draft": compose_draft(outline, draft), "repairs": 0}
+        return {"outline": outline, "draft": compose_draft(outline, draft), "repairs": 0,
+                'novelty_record': record, 'novelty_metrics': metrics}
     def opening_qa(state):
         opening = opening_view(state["draft"])
         # Never pass writer messages, RAG, brief, outline or earlier feedback to this reviewer.
         messages = build_opening_review(**opening, language=run.payload["language"])
-        return {"qa": validate_opening_qa(provider.generate("qa_opening", messages))}
+        independent_qa = validate_opening_qa(provider.generate("qa_opening", messages))
+        repeated, matches = novelty.opening_repetition(state['draft'])
+        issues = (repeated + independent_qa['issues'])[:3]
+        return {'qa': {'status': 'issues' if issues else 'pass', 'issues': issues},
+                'independent_qa': independent_qa, 'opening_repetition': matches}
     def repair(state):
         result = ask("repair_opening", (
             "Improve only this title and opening hook using the editor's specific feedback. "
@@ -141,6 +172,8 @@ def run_story(db, run_id):
                 **result["draft"], "outline": result.get("outline"),
                 "qa": result.get("qa"), "repairs": result.get("repairs", 0),
                 "techniques": result.get("techniques"),
+                'novelty_record': result.get('novelty_record'), 'novelty_metrics': result.get('novelty_metrics'),
+                'opening_repetition': result.get('opening_repetition'),
             })
 
 

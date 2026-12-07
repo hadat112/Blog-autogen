@@ -14,6 +14,10 @@ class StoryState(TypedDict, total=False):
     qa: dict
     repairs: int
     decision: dict
+    novelty_record: dict
+    novelty_metrics: dict
+    independent_qa: dict
+    opening_repetition: dict
 
 
 def create_graph(retrieve, write, compare, hook_qa, story_qa, repair, needs_repair):
