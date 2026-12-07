@@ -85,15 +85,15 @@ export default function StoryStudio() {
         })}>Write story</Button></div>
       </div>
     </section>
-    <div className="grid gap-5 xl:grid-cols-[220px_minmax(0,1fr)_320px]">
+    <div className="grid gap-5 xl:grid-cols-[220px_minmax(0,1fr)]">
       <aside className={panel}><h2 className="font-semibold">Recent stories</h2>{history.data?.map(item => <button key={item.id} className={'block w-full text-left rounded p-2 ' + (item.id === runId ? 'bg-accent/10' : 'hover:bg-surface-hover')} onClick={() => setParams({ run: item.id })}>
         <span className="line-clamp-2">{item.payload.brief}</span><small className="text-content-secondary">{item.status}</small>
       </button>)}
       <div className="flex gap-2"><Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</Button><Button variant="outline" disabled={(history.data?.length || 0) < 20} onClick={() => setPage(page + 1)}>Next</Button></div></aside>
       <section className={panel}>
         {!run && <p className="text-content-secondary">Start a story or select one from history.</p>}
-        {run && <><p role="status" className="font-medium">{run.status} · {run.step}</p>
-          {run.error && <div role="alert"><p>{run.error}</p><Button disabled={pending} onClick={() => perform(() => studio.retry(run.id))}>Retry saved run</Button></div>}
+        {run && <><p role="status" className="font-medium">{run.status === 'running' ? 'Writing story…' : run.status === 'queued' ? 'Waiting to write…' : run.status}</p>
+          {run.error && <div role="alert"><p>Could not finish this story. Please retry.</p><Button disabled={pending} onClick={() => perform(() => studio.retry(run.id))}>Retry saved run</Button></div>}
           {draft && <>
             <section aria-label="Hook" className="rounded-lg border border-[var(--card-border)] bg-[var(--color-bg-surface-subtle)] p-4 space-y-3">
               <div className="flex items-center justify-between gap-3"><h2 className="font-semibold">Hook</h2><CopyButton label="Copy hook" value={hook} /></div>
@@ -118,21 +118,13 @@ export default function StoryStudio() {
           {(run.revisions?.length || 0) > 1 && <details><summary>Previous versions</summary>{run.revisions?.slice(0, -1).map(r => <details key={r.version}><summary>Version {r.version}</summary><p className="whitespace-pre-wrap">{r.content.story}</p></details>)}</details>}
         </>}
       </section>
-      <aside className={panel}><h2 className="font-semibold">Quality review</h2>
-        {draft?.hook_qa && <div><p className="font-medium">Reader's question</p><p>{draft.hook_qa.question}</p><p>{draft.hook_qa.issue}</p></div>}
-        {draft?.qa?.issues?.map((issue, i) => <div key={i} className="border-t pt-3"><p className="font-semibold">{issue.code}</p><blockquote className="italic my-2">{issue.quote}</blockquote><p>{issue.reason}</p><p className="mt-2 text-content-secondary">{issue.fix}</p></div>)}
-        {draft?.qa?.status === 'pass' && <p>No issues reported by QA.</p>}
-        {draft?.source_matches?.map(source => <details key={source.id}><summary>{source.title}</summary><p>{source.summary}</p></details>)}
-        {!!run?.qa_history?.length && <details><summary>QA history</summary>{run.qa_history.map(item => <div key={item.revision + ':' + item.iteration} className="mt-3 text-sm">
-          <p className="font-medium">Version {item.revision} · Check {item.iteration + 1} · {item.qa?.status}</p>
-          {item.qa?.issues?.map((issue, index) => <p key={index} className="mt-2">{issue.code} — {issue.reason}</p>)}
-        </div>)}</details>}
-        {run && <details><summary>Usage & audit</summary>
+      {run && <section className={panel + " xl:col-start-2"}>
+        <details><summary>Usage & audit</summary>
           {status.data?.trace_ui_url && <a className="text-accent underline" href={status.data.trace_ui_url} target="_blank" rel="noreferrer">Open trace viewer</a>}
           {run.usage && <p className="text-sm mt-2">{run.usage.calls} calls · {run.usage.input_tokens} input tokens · {run.usage.output_tokens} output tokens{run.usage.unknown_calls ? ' · Usage incomplete for ' + run.usage.unknown_calls + ' calls' : ''}</p>}
           {!!run.usage?.cache_reported_calls && <p className="text-sm">{run.usage.cached_input_tokens} cached input tokens · {run.usage.uncached_input_tokens} uncached input tokens · {run.usage.cache_reported_calls} calls reporting cache{run.usage.cache_hit_rate != null ? ' · ' + Math.round(run.usage.cache_hit_rate * 100) + '% cache hit' : ''}</p>}
-          <pre className="whitespace-pre-wrap text-xs mt-3 break-all">{JSON.stringify({ attempts: run.attempts, audit: run.audit }, null, 2)}</pre></details>}
-      </aside>
+          <pre className="whitespace-pre-wrap text-xs mt-3 break-all">{JSON.stringify({ attempts: run.attempts, audit: run.audit }, null, 2)}</pre></details>
+      </section>}
     </div>
   </div>;
 }

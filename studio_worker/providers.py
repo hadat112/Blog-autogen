@@ -49,7 +49,8 @@ class StudioProvider:
             span.set_attribute("openinference.span.kind", "LLM")
             span.set_attribute("llm.model_name", selected_model)
             try:
-                budget = {"qa_hook": 1024, "qa_story": 2048, "outline": 2048,
+                budget = {"qa_opening": 2048, "repair_opening": 2048,
+                          "qa_hook": 1024, "qa_story": 2048, "outline": 2048,
                           "index_analysis": 2048, "summarize_draft": 2048, "index_synthesis": 8192}.get(step, 16000)
                 options = {}
                 if urlsplit(config.get("base_url") or "").hostname == "api.deepseek.com" and step not in {"draft", "repair"}:

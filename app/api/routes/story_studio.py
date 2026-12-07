@@ -170,7 +170,7 @@ def detail(run_id: str, db: Session = Depends(get_db)):
     qa_history = []
     for key, artifact in (run.artifacts or {}).items():
         parts = key.split(":")
-        if len(parts) == 3 and parts[1] == "story_qa" and isinstance(artifact, dict):
+        if len(parts) == 3 and parts[1] in {"story_qa", "opening_qa"} and isinstance(artifact, dict):
             qa_history.append({"revision": int(parts[0]) + 1, "iteration": int(parts[2]),
                                "qa": artifact.get("qa", {})})
     qa_history.sort(key=lambda item: (item["revision"], item["iteration"]))

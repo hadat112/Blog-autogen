@@ -7,8 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from app.db.models import StudioRun, StudioRevision, StudioAudit
 
 
-PROMPT_VERSION = "studio-v2"
-RUBRIC_VERSION = "studio-qa-v1"
+PROMPT_VERSION = "studio-v3"
+RUBRIC_VERSION = "studio-opening-qa-v1"
 
 
 class Conflict(ValueError):

@@ -403,7 +403,7 @@ Each AI account can optionally override **Maximum source characters per request*
 
 Use **Story Studio** in the sidebar to configure an AI account and multilingual embedding model, build the narrative library, then create and review stories. The application launcher and development scripts start the durable worker. Python 3.11.x is used throughout the project.
 
-The reader shows QA findings, nearby source summaries, revision history, provider usage and audit events. Failed runs can resume saved steps.
+Title and hook are checked by an independent reviewer call with a fresh context containing only the title, hook and language. Weak openings receive up to two automatic repairs and a fresh check after each repair; the rest of the story stays unchanged. Remaining editorial issues after the limit are retained in internal diagnostics. The reader shows the final story and revision controls, with provider usage and audit events in collapsed diagnostics. Failed runs can resume saved steps. Existing stories are not rewritten automatically.
 
 For a local trace viewer, start Phoenix in its own tool environment and pass its OTLP endpoint to the application.
 

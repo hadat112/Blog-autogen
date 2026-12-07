@@ -19,6 +19,9 @@ for (const width of [1440, 390]) {
     });
     await page.goto('/#/story-studio?run=r1');
     await expect(page.getByRole('heading', { name: 'The unopened letter' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Quality review' })).toHaveCount(0);
+    await expect(page.getByText('QA history', { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Reader's question", { exact: true })).toHaveCount(0);
     await page.screenshot({ path: '/private/tmp/story-studio-' + width + '.png', fullPage: true });
     await page.getByRole('button', { name: 'Approve draft' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'approved' })).toBeVisible();
@@ -62,6 +65,21 @@ test('create a story and request a revision from the reader', async ({ page }) =
   await page.getByLabel('Revision note').fill('Make the ending warmer');
   await page.getByRole('button', { name: 'Request revision' }).click();
   await expect.poll(() => revisionNote).toBe('Make the ending warmer');
+});
+
+test('opening checks and repairs stay invisible while writing', async ({ page }) => {
+  const run = { id: 'hidden-qa', status: 'running', step: 'opening_qa', draft_version: 0,
+    payload: { brief: 'A letter', language: 'English', target_words: 700 }, revisions: [] };
+  await page.route('**/accounts', route => route.fulfill({ json: [] }));
+  await page.route('**/api/story-studio/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/status')) return route.fulfill({ json: { settings: {}, active_index_version: 'idx' } });
+    return route.fulfill({ json: path.endsWith('/runs') ? [run] : run });
+  });
+  await page.goto('/#/story-studio?run=hidden-qa');
+  await expect(page.getByRole('status').filter({ hasText: 'Writing story' })).toBeVisible();
+  await expect(page.getByText('opening_qa', { exact: false })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Quality review' })).toHaveCount(0);
 });
 
 test('real provider workflow reaches an approved draft', async ({ page }) => {
