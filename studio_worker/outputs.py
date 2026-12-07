@@ -51,7 +51,7 @@ def first_part_target(total_words):
     return max(1, min(1000, int(total_words) * 2 // 3))
 
 
-def validate_story_parts(draft, target_words):
+def validate_story_parts(draft, target_words, check_length=True):
     part_1, part_2 = draft.get('part_1'), draft.get('part_2')
     if not all(isinstance(part, str) and part.strip() for part in (part_1, part_2)):
         raise ValueError('The story requires nonempty Part 1 and Part 2')
@@ -61,12 +61,17 @@ def validate_story_parts(draft, target_words):
     if not isinstance(hook, str) or not hook.strip() or not part_1.startswith(hook):
         raise ValueError('Part 1 must begin with the selected hook')
     target = first_part_target(target_words)
-    if not max(1, int(target * .8)) <= len(part_1.split()) <= max(2, int(target * 1.2)):
-        raise ValueError(f'Part 1 must be approximately {target} words')
+    if 'part_1_target_words' in draft:
+        effective = draft['part_1_target_words']
+        if type(effective) is not int or not 1 <= effective <= target:
+            raise ValueError('Invalid first-installment target')
+        target = effective
+    if check_length and not max(1, int(target * .8)) <= len(part_1.split()) <= max(2, int(target * 1.2)):
+        raise ValueError(f'Part 1 has {len(part_1.split())} words; expected approximately {target}')
     return draft
 
 
-def compose_story_parts(outline, result, target_words):
+def compose_story_parts(outline, result, target_words, check_length=True):
     if not isinstance(result, dict) or not all(
         isinstance(result.get(field), str) and result[field].strip() for field in ('title', 'part_1', 'part_2')
     ):
@@ -77,7 +82,7 @@ def compose_story_parts(outline, result, target_words):
         part_1 = hook + '\n\n' + part_1
     draft = {'title': result['title'].strip(), 'hook': hook, 'part_1': part_1, 'part_2': part_2,
              'story': part_1 + '\n\n' + part_2, 'caption': part_1}
-    return validate_story_parts(draft, target_words)
+    return validate_story_parts(draft, target_words, check_length=check_length)
 
 
 def validate_outline(value):

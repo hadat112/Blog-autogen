@@ -94,17 +94,18 @@ def tick():
                 except Exception:
                     span.set_status(Status(StatusCode.ERROR, "generation_failed"))
                     raise
-        except Exception:
+        except Exception as error:
             db.rollback()
             current = db.get(StudioRun, run.id)
             current.status = "failed"
-            failure = db.scalar(select(StudioAttempt).where(
-                StudioAttempt.run_id == run.id, StudioAttempt.status == "failed"
+            latest = db.scalar(select(StudioAttempt).where(
+                StudioAttempt.run_id == run.id
             ).order_by(StudioAttempt.created_at.desc()))
-            code = failure.error if failure else "generation_failed"
-            current.error = f"Generation failed at {current.step} ({code}). Check the model and retry the saved step."
+            code = latest.error if latest and latest.status == 'failed' else 'invalid_story_output' if isinstance(error, ValueError) else 'generation_failed'
+            detail = str(error) if code == 'invalid_story_output' else ''
+            current.error = f"Generation failed at {current.step} ({code}). " + (detail or 'Check the model and retry the saved step.')
             StudioStore(db)._audit(run.id, "failure:" + str(uuid.uuid4()),
-                                   "failed", {"step": current.step, "error_code": "generation_failed"})
+                                   "failed", {"step": current.step, "error_code": code, "detail": detail})
             db.commit()
             event("run.failed", run_id=run.id, error_code="generation_failed")
         return True

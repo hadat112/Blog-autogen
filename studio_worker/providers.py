@@ -3,6 +3,7 @@ import json
 import re
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -20,6 +21,32 @@ from app.services.account_service import DEFAULT_AI_BASE_URL
 from studio_worker.telemetry import event
 
 
+def json_messages(messages):
+    """Keep structured requests compatible with providers requiring an explicit JSON instruction."""
+    result = [dict(message) for message in messages]
+    instruction = 'Return exactly one valid JSON object matching the requested schema.'
+    if result and result[0].get('role') == 'system':
+        content = result[0].get('content') or ''
+        if 'json' not in content.casefold():
+            result[0]['content'] = content + ' ' + instruction
+    else:
+        result.insert(0, {'role': 'system', 'content': instruction})
+    return result
+
+
+def save_invalid_response(attempt, content, error):
+    """Keep malformed output locally for diagnosis; never send it to logs/traces."""
+    try:
+        directory = Path('var/studio-response-errors')
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f'{attempt.id}.json'
+        path.touch(mode=0o600, exist_ok=True)
+        path.write_text(json.dumps({'step': attempt.step, 'model': attempt.model,
+            'error': error.msg, 'position': error.pos, 'content': content}, ensure_ascii=False))
+    except OSError:
+        pass
+
+
 class StudioProvider:
     def __init__(self, db, account_id, run_id, client=None):
         self.db = db
@@ -30,6 +57,17 @@ class StudioProvider:
         self.run_id = run_id
 
     def generate(self, step, messages):
+        # Retry malformed short structured output once, preserving a separate attempt record.
+        limit = 2 if step in {'outline', 'qa_opening', 'repair_opening', 'part_1_boundary'} else 1
+        for number in range(limit):
+            try:
+                return self._generate_once(step, messages)
+            except (json.JSONDecodeError, AIEmptyResponseError) as error:
+                if number + 1 == limit or getattr(error, 'finish_reason', None) in {'length', 'max_tokens'}:
+                    raise
+
+    def _generate_once(self, step, messages):
+        messages = json_messages(messages)
         config = self.account.config or {}
         selected_model = config.get("index_model") if step.startswith("index_") else None
         selected_model = selected_model or config.get("text_model") or "configured"
@@ -48,13 +86,15 @@ class StudioProvider:
             span.set_attribute("studio.prompt_version", PROMPT_VERSION)
             span.set_attribute("openinference.span.kind", "LLM")
             span.set_attribute("llm.model_name", selected_model)
+            result = None
             try:
-                budget = {"novelty_ideas": 4096, "novelty_assessment": 2048, "novelty_fingerprint": 2048,
+                budget = {"part_1_boundary": 512, "novelty_ideas": 4096, "novelty_assessment": 2048, "novelty_fingerprint": 2048,
                           "qa_opening": 2048, "repair_opening": 2048,
                           "qa_hook": 1024, "qa_story": 2048, "outline": 2048,
                           "index_analysis": 2048, "summarize_draft": 2048, "index_synthesis": 8192}.get(step, 16000)
                 options = {}
-                if urlsplit(config.get("base_url") or "").hostname == "api.deepseek.com" and step not in {"draft", "repair"}:
+                if urlsplit(config.get("base_url") or "").hostname == "api.deepseek.com":
+                    # Avoid exhausting the completion budget on hidden reasoning before a story is emitted.
                     options["thinking"] = {"type": "disabled"}
                 result = self.client.chat_with_meta(
                     messages, max_output_tokens=budget,
@@ -107,6 +147,8 @@ class StudioProvider:
                     code = "provider_timeout"
                 elif isinstance(error, json.JSONDecodeError):
                     code = "invalid_json"
+                    if result is not None:
+                        save_invalid_response(attempt, result.content, error)
                 elif str(error) == "AI response was cut off":
                     code = "output_truncated"
                 attempt.error = code

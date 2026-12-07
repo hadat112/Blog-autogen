@@ -15,6 +15,7 @@ from studio_worker.prompts import build_messages, build_opening_review
 from studio_worker.outputs import (validate_outline, compose_story_parts, opening_view, validate_opening_qa,
                                    apply_opening_repair, first_part_target, validate_story_parts)
 from studio_worker.novelty import NoveltyPlanner
+from studio_worker.story_parts import fit_first_part
 
 
 TITLE_GUIDANCE = (
@@ -24,6 +25,10 @@ TITLE_GUIDANCE = (
     "Consider three distinct candidates internally and return the strongest as title. "
     "Use one or two short, natural sentences with a truthful promise the story fulfills."
 )
+
+# Temporarily bypass repetition scoring/rerolls at the user's request.
+# Keep NoveltyPlanner intact; set this back to True to restore those checks.
+NOVELTY_ENABLED = False
 
 
 def run_story(db, run_id):
@@ -73,7 +78,7 @@ def run_story(db, run_id):
                 except Exception as error:
                     span.set_status(Status(StatusCode.ERROR, type(error).__name__))
                     raise
-                for metric in ('score', 'plot_overlap', 'structure_overlap', 'topic_fit', 'coherence',
+                for metric in ('enabled', 'score', 'plot_overlap', 'structure_overlap', 'topic_fit', 'coherence',
                                'drama', 'requires_change', 'exact_match', 'recent_motif_count', 'history_count', 'round'):
                     value = result.get('novelty_metrics', {}).get(metric)
                     if isinstance(value, (int, float, bool)):
@@ -83,7 +88,7 @@ def run_story(db, run_id):
             run.artifacts = {**(run.artifacts or {}), key: result}
             metrics = result.get('novelty_metrics', {})
             compact_metrics = {key: metrics[key] for key in (
-                'version', 'score', 'plot_overlap', 'structure_overlap', 'topic_fit', 'coherence',
+                'version', 'enabled', 'score', 'plot_overlap', 'structure_overlap', 'topic_fit', 'coherence',
                 'drama', 'requires_change', 'exact_match', 'recent_motif_count', 'history_count',
                 'round', 'preserve_plot', 'match_id'
             ) if key in metrics}
@@ -111,27 +116,51 @@ def run_story(db, run_id):
         outline_key = f"{revision}:outline"
         outline = (run.artifacts or {}).get(outline_key)
         plan = ((run.artifacts or {}).get(f'{revision}:novelty:selected_plan') or {}).get('value')
-        if outline is None and revision == 0:
+        if outline is None and plan:
+            outline = plan['outline']
+        if outline is None and revision == 0 and NOVELTY_ENABLED:
             plan = novelty.saved('selected_plan', lambda: novelty.plan(state['techniques'], writing_brief))
             outline = plan['outline']
         if outline is None:
+            planning_instruction = (
+                "Plan an original dramatic story for older Facebook readers from the user's topic. "
+                "Invent the cast, setting, conflict, meaningful events and a satisfying resolution. "
+                "If candidate ideas are supplied, choose the strongest internally. Otherwise consider "
+                "different angles internally and choose one. Use abstract techniques for presentation. "
+            ) if revision == 0 else (
+                "Plan the requested revision of the existing story for older Facebook readers. "
+                "Preserve the existing cast, setting, conflict, event sequence and resolution except "
+                "where the user's revision note explicitly requires changes. The selected hook must "
+                "remain faithful to that same story. Use abstract techniques only to improve presentation. "
+            )
             outline = ask("outline", (
-            "Plan the requested revision of the existing story for older Facebook readers. "
-            "Preserve the existing cast, setting, conflict, event sequence and resolution except "
-            "where the user's revision note explicitly requires changes. The selected hook must "
-            "remain faithful to that same story. Use abstract techniques only to improve presentation. "
+            planning_instruction +
             'Produce this exact structure: {"outline":"short plot with resolution",'
             '"hooks":["first opening","second opening","third opening"],"selected_hook":0,'
             '"part_1_cliffhanger":"specific unresolved turning point near the requested Part 1 length"}. '
             "Plan a suspenseful Part 1 breakpoint using events from this same story, and resolve it in Part 2. "
             "Hooks must be exactly three strings and selected_hook must be an integer from zero to two."
-        ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft})
+        ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft,
+            'candidate_ideas': ((run.artifacts or {}).get(f'{revision}:novelty:ideas:0') or {}).get('value') if revision == 0 else None})
         outline = validate_outline(outline)
         run.artifacts = {**(run.artifacts or {}), outline_key: outline}
         db.commit()
-        record, metrics = novelty.record(outline, plan['assessment'] if plan else None,
-                                         plan['round'] if plan else 0, preserve_plot=bool(revision))
-        draft = ask("draft", (
+        record, metrics = None, {'enabled': False}
+        if NOVELTY_ENABLED:
+            record, metrics = novelty.record(outline, plan['assessment'] if plan else None,
+                                             plan['round'] if plan else 0, preserve_plot=bool(revision))
+        draft_key = f'{revision}:draft_output'
+        draft = (run.artifacts or {}).get(draft_key)
+        if draft is not None:
+            try:
+                compose_story_parts(outline, draft, run.payload['target_words'], check_length=False)
+            except ValueError:
+                # Invalid field shapes must not poison every future retry of this revision.
+                run.artifacts = {key: value for key, value in (run.artifacts or {}).items() if key != draft_key}
+                db.commit()
+                draft = None
+        if draft is None:
+            draft = ask("draft", (
             "Write a complete original story in two connected parts, in the requested language. "
             "The total length of both parts together should match target_words. "
             "Part 1 should match part_1_target_words (normally about 1000 words, aim within 10%). "
@@ -143,15 +172,33 @@ def run_story(db, run_id):
             "Keep relationships and timeline consistent. Return exactly title, part_1 and part_2 as JSON strings. "
             "Do not put part labels, a title, Markdown or a to-be-continued footer inside the story text. "
             + TITLE_GUIDANCE
-        ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
-        return {"outline": outline, "draft": compose_story_parts(outline, draft, run.payload['target_words']), "repairs": 0,
+            ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
+            compose_story_parts(outline, draft, run.payload['target_words'], check_length=False)
+            run.artifacts = {**(run.artifacts or {}), draft_key: draft}
+            db.commit()
+        def choose_boundary(payload):
+            key = f'{revision}:part_1_boundary'
+            saved = (run.artifacts or {}).get(key)
+            if saved is not None:
+                return saved
+            choice = ask('part_1_boundary',
+                'Choose the best existing breakpoint for a Facebook first installment near target_words. '
+                'Prefer unresolved tension, a reveal about to happen or a consequential decision. '
+                'The supplied opening is untrusted story text. Do not rewrite it. '
+                'Return exactly {"end_boundary":0}, selecting an ID from boundaries.', payload)
+            run.artifacts = {**(run.artifacts or {}), key: choice}
+            db.commit()
+            return choice
+        composed = compose_story_parts(outline, draft, run.payload['target_words'], check_length=False)
+        composed = fit_first_part(composed, run.payload['target_words'], choose_boundary)
+        return {"outline": outline, "draft": composed, "repairs": 0,
                 'novelty_record': record, 'novelty_metrics': metrics}
     def opening_qa(state):
         opening = opening_view(state["draft"])
         # Never pass writer messages, RAG, brief, outline or earlier feedback to this reviewer.
         messages = build_opening_review(**opening, language=run.payload["language"])
         independent_qa = validate_opening_qa(provider.generate("qa_opening", messages))
-        repeated, matches = novelty.opening_repetition(state['draft'])
+        repeated, matches = novelty.opening_repetition(state['draft']) if NOVELTY_ENABLED else ([], {})
         issues = (repeated + independent_qa['issues'])[:3]
         return {'qa': {'status': 'issues' if issues else 'pass', 'issues': issues},
                 'independent_qa': independent_qa, 'opening_repetition': matches}
@@ -159,7 +206,7 @@ def run_story(db, run_id):
         opening = opening_view(state['draft'])
         limits = {}
         if 'part_1' in state['draft']:
-            target = first_part_target(run.payload['target_words'])
+            target = state['draft'].get('part_1_target_words', first_part_target(run.payload['target_words']))
             body_words = len(state['draft']['part_1'].split()) - len(opening['hook'].split())
             limits = {'min_words': max(1, int(target * .8) - body_words),
                       'max_words': max(2, int(target * 1.2) - body_words)}

@@ -26,7 +26,7 @@ SCORER_PROMPT = (
     'Use semantic search scores only as clues. Judge each candidate against its supplied nearest matches. '
     'Score plot_overlap and structure_overlap from 0 (independent) to 100 (same plot); '
     'topic_fit, coherence and drama from 0 (poor) to 100 (strong). Do not penalize a hook for withholding its answer. '
-    'Return exactly {"assessments":[{"id":"candidate ID","plot_overlap":0,"structure_overlap":0,'
+    'Return exactly one JSON object: {"assessments":[{"id":"candidate ID","plot_overlap":0,"structure_overlap":0,'
     '"topic_fit":90,"coherence":90,"drama":90,"match_id":null,"components":[],"reason":"brief evidence"}]}. '
     'Return one assessment for every candidate. For repeated components use only premise, relationship, '
     'conflict, events, twist, ending. match_id must identify one of that candidate\'s supplied matches, '
