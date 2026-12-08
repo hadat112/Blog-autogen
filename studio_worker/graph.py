@@ -40,7 +40,7 @@ def create_graph(retrieve, write, compare, hook_qa, story_qa, repair, needs_repa
     return graph
 
 
-def create_opening_graph(retrieve, write, opening_qa, repair):
+def create_opening_graph(retrieve, write, opening_qa, repair, max_repairs=2):
     graph = StateGraph(StoryState)
     for name, action in [("retrieve", retrieve), ("write", write),
                          ("opening_qa", opening_qa), ("repair_opening", repair)]:
@@ -52,7 +52,7 @@ def create_opening_graph(retrieve, write, opening_qa, repair):
     graph.add_edge("retrieve", "write")
     graph.add_edge("write", "opening_qa")
     graph.add_conditional_edges("opening_qa", lambda state:
-        "repair_opening" if state["qa"]["status"] == "issues" and state.get("repairs", 0) < 2 else "review")
+        "repair_opening" if state["qa"]["status"] == "issues" and state.get("repairs", 0) < max_repairs else "review")
     graph.add_edge("repair_opening", "opening_qa")
     graph.add_edge("review", END)
     return graph

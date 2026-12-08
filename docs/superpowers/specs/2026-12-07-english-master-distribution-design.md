@@ -2,7 +2,7 @@
 
 ## Objective and scope
 
-Redesign Story Studio around one original English master and a separate distribution stage. The user supplies a topic, reviews/refines only the hook, then selects pipelines for full translation and WordPress publication. This document and `frontend/public/studio-workflow.html` are the reviewable design; they do not enable translation or change the running Studio workflow yet. The user has previously authorized autonomous implementation and asked not to run test suites. No paid generation, translation or publication is part of producing this design.
+Redesign Story Studio around one original English master and a separate distribution stage. The user supplies a topic, reviews/refines only the hook, then selects pipelines for full translation and WordPress publication. The production workflow implements this design; `frontend/public/studio-workflow.html` remains a separate illustrative prototype. The user has previously authorized autonomous implementation and asked not to run test suites. No paid generation, translation or publication is part of producing this design.
 
 ## Interaction
 

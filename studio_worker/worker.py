@@ -76,7 +76,9 @@ def tick():
         run = db.scalar(select(StudioRun).where(StudioRun.status == "queued")
                         .order_by(StudioRun.created_at))
         if not run:
-            return False
+            from app.services.studio_delivery_publishing import delivery_tick
+            from studio_worker.translation import translation_tick
+            return delivery_tick(db) or translation_tick(db)
         claimed = db.execute(update(StudioRun).where(
             StudioRun.id == run.id, StudioRun.status == "queued"
         ).values(status="running", lease_owner=owner,
@@ -130,6 +132,8 @@ def heartbeat_loop():
 def recover_interrupted(db):
     from app.services.story_studio_publishing import recover_studio_publications
     recover_studio_publications(db)
+    from app.services.studio_delivery_publishing import recover_distribution
+    recover_distribution(db)
     db.execute(update(StudioAttempt).where(StudioAttempt.status == "started").values(
         status="unknown", error="Worker stopped before a response was saved"
     ))

@@ -11,7 +11,7 @@ from app.services.story_studio_store import StudioStore, PROMPT_VERSION, RUBRIC_
 from studio_worker.providers import StudioProvider
 from studio_worker.retrieval import rank_entries
 from studio_worker.graph import create_graph, create_opening_graph
-from studio_worker.prompts import build_messages, build_opening_review
+from studio_worker.prompts import build_messages, build_opening_review, build_hook_review
 from studio_worker.outputs import (validate_outline, compose_story_parts, opening_view, validate_opening_qa,
                                    apply_opening_repair, first_part_target, validate_story_parts)
 from studio_worker.novelty import NoveltyPlanner
@@ -46,6 +46,7 @@ def run_story(db, run_id):
     provider = StudioProvider(db, writing_account_id, run.id)
     embedding_provider = provider if writing_account_id == embedding_account_id else StudioProvider(db, embedding_account_id, run.id)
     model = index.settings["embedding_model"]
+    hook_only = run.payload.get("workflow") == "english_master_v1"
     revision = run.draft_version
     novelty = NoveltyPlanner(db, run, index, provider, embedding_provider, revision)
     writing_brief = {key: run.payload[key] for key in ("brief", "language", "target_words") if key in run.payload}
@@ -104,6 +105,8 @@ def run_story(db, run_id):
     def ask(step, instruction, payload):
         return provider.generate(step, build_messages(instruction, payload))
     def retrieve(state):
+        if hook_only and revision:
+            return {"techniques": []}
         query = embedding_provider.embed([run.payload["brief"]], model)[0]
         matches = rank_entries(query, index.entries)
         if not matches:
@@ -113,6 +116,20 @@ def run_story(db, run_id):
             for item in matches
         ]}
     def write(state):
+        if hook_only and previous_content:
+            from app.services.studio_source import components, replace_hook
+            source = components(previous_content)
+            result = ask('repair_opening',
+                'Revise only the opening hook according to the user note. Preserve every story fact, '
+                'point of view and the transition into the unchanged body. Do not alter the title or plot. '
+                'Return exactly {"hook":"revised English hook"}.',
+                {'hook': source['hook'], 'revision_note': note,
+                 'factual_context': (previous_content.get('outline') or {}).get('outline', '')[:1800],
+                 'following_text': source['part_1_body'][:900]})
+            if not isinstance(result.get('hook'), str) or not result['hook'].strip():
+                raise ValueError('A hook revision requires nonempty hook text')
+            return {'draft': replace_hook(previous_content, result['hook']), 'repairs': 0,
+                    'outline': previous_content.get('outline'), 'novelty_metrics': {'enabled': False}}
         outline_key = f"{revision}:outline"
         outline = (run.artifacts or {}).get(outline_key)
         plan = ((run.artifacts or {}).get(f'{revision}:novelty:selected_plan') or {}).get('value')
@@ -196,14 +213,27 @@ def run_story(db, run_id):
     def opening_qa(state):
         opening = opening_view(state["draft"])
         # Never pass writer messages, RAG, brief, outline or earlier feedback to this reviewer.
-        messages = build_opening_review(**opening, language=run.payload["language"])
+        messages = build_hook_review(opening["hook"]) if hook_only else build_opening_review(**opening, language=run.payload["language"])
         independent_qa = validate_opening_qa(provider.generate("qa_opening", messages))
+        if hook_only and any(issue['field'] != 'hook' for issue in independent_qa['issues']):
+            raise ValueError('Hook QA cannot assess the title or body')
         repeated, matches = novelty.opening_repetition(state['draft']) if NOVELTY_ENABLED else ([], {})
         issues = (repeated + independent_qa['issues'])[:3]
         return {'qa': {'status': 'issues' if issues else 'pass', 'issues': issues},
                 'independent_qa': independent_qa, 'opening_repetition': matches}
     def repair(state):
         opening = opening_view(state['draft'])
+        if hook_only:
+            from app.services.studio_source import components, replace_hook
+            source = components(state['draft'])
+            result = ask('repair_opening',
+                'Improve only the English hook using the independent editor feedback. Preserve story facts, '
+                'point of view and transition. Return exactly {"hook":"improved hook"}.',
+                {'hook': source['hook'], 'qa': state['qa'], 'following_text': source['part_1_body'][:900],
+                 'factual_context': (state.get('outline') or {}).get('outline', '')[:1800]})
+            if not isinstance(result.get('hook'), str) or not result['hook'].strip():
+                raise ValueError('A hook repair requires nonempty hook text')
+            return {'draft': replace_hook(state['draft'], result['hook']), 'repairs': state.get('repairs', 0) + 1}
         limits = {}
         if 'part_1' in state['draft']:
             target = state['draft'].get('part_1_target_words', first_part_target(run.payload['target_words']))
@@ -227,7 +257,7 @@ def run_story(db, run_id):
                 "repairs": state.get("repairs", 0) + 1}
     graph = create_opening_graph(
         cached("retrieve", retrieve), cached("write", write),
-        cached("opening_qa", opening_qa), cached("repair_opening", repair),
+        cached("opening_qa", opening_qa), cached("repair_opening", repair), max_repairs=1 if hook_only else 2,
     )
     Path("var").mkdir(exist_ok=True)
     with sqlite3.connect("var/studio-checkpoints.db", check_same_thread=False) as connection:
@@ -240,7 +270,10 @@ def run_story(db, run_id):
             result = compiled.invoke(None if snapshot.values else {"run_id": run.id}, config)
         if result.get("draft"):
             if 'part_1' in result['draft']:
-                validate_story_parts(result['draft'], run.payload['target_words'])
+                validate_story_parts(result['draft'], run.payload['target_words'], check_length=not hook_only)
+            if hook_only:
+                from app.services.studio_source import components
+                result['draft'] = {**result['draft'], **components(result['draft'])}
             store.save_draft(run.id, {
                 **result["draft"], "outline": result.get("outline"),
                 "qa": result.get("qa"), "repairs": result.get("repairs", 0),

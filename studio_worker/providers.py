@@ -48,11 +48,16 @@ def save_invalid_response(attempt, content, error):
 
 
 class StudioProvider:
-    def __init__(self, db, account_id, run_id, client=None):
+    def __init__(self, db, account_id, run_id, client=None, profile=None):
         self.db = db
         self.account = db.get(Account, account_id)
         if self.account is None or self.account.type != "ai":
             raise ValueError("Choose an available AI account")
+        if profile:
+            from types import SimpleNamespace
+            config = {**(self.account.config or {}), 'text_model': profile['model'],
+                      'base_url': profile.get('base_url'), 'fallback_text_model': None}
+            self.account = SimpleNamespace(id=self.account.id, type='ai', config=config)
         self.client = client or create_ai_client(self.account)
         self.run_id = run_id
 

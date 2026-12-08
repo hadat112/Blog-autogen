@@ -3,6 +3,7 @@ from datetime import datetime
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import requests
+from urllib.parse import urlsplit
 from sqlalchemy import select, update
 
 from app.db.models import Account, ContentDraft, Pipeline, StudioAudit, StudioRevision, StudioRun
@@ -10,6 +11,14 @@ from app.integrations.wordpress.destination import AmbiguousWordPressResult, Wor
 from app.services.error_sanitizer import sanitize_error
 from app.services.story_studio_store import Conflict, StudioStore
 from app.services.wordpress_publishing_service import WordPressPublishingService
+
+
+def site_url(config):
+    value = (config.get('url') or '').strip().rstrip('/')
+    parsed = urlsplit(value)
+    if parsed.scheme not in {'http', 'https'} or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError('WordPress account needs a valid HTTP(S) site URL without credentials or query parameters')
+    return parsed._replace(scheme=parsed.scheme.lower(), netloc=parsed.netloc.lower()).geturl()
 
 
 def pipeline_snapshot(db, pipeline_id, language=None):
@@ -22,7 +31,7 @@ def pipeline_snapshot(db, pipeline_id, language=None):
     if not account or account.type != 'wp':
         raise ValueError('This pipeline needs an available WordPress account')
     return {'id': pipeline.id, 'name': pipeline.name, 'language': pipeline.language,
-            'wp_account_id': account.id, 'category_id': (pipeline.settings or {}).get('wp_category_id')}
+            'wp_account_id': account.id, 'site_url': site_url(account.config or {}), 'category_id': (pipeline.settings or {}).get('wp_category_id')}
 
 
 class StudioWordPressGateway(WordPressDestinationGateway):

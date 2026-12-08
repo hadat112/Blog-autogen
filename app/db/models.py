@@ -247,3 +247,40 @@ class StudioAttempt(Base):
     duration_ms = Column(Integer)
     error = Column(Text)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class StudioTranslation(Base):
+    __tablename__ = 'studio_translations'
+    id = Column(String, primary_key=True, default=generate_uuid)
+    run_id = Column(String, ForeignKey('studio_runs.id'), nullable=False, index=True)
+    source_revision_id = Column(String, ForeignKey('studio_revisions.id'), nullable=False)
+    source_hash = Column(String, nullable=False)
+    language = Column(String, nullable=False)
+    account_id = Column(String, nullable=False)
+    profile = Column(JSON, nullable=False)
+    identity = Column(String, nullable=False, unique=True)
+    status = Column(String, nullable=False, default='queued', index=True)
+    content = Column(JSON, nullable=False, default=dict)
+    artifacts = Column(JSON, nullable=False, default=dict)
+    error = Column(Text)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class StudioDelivery(Base):
+    __tablename__ = 'studio_deliveries'
+    id = Column(String, primary_key=True, default=generate_uuid)
+    run_id = Column(String, ForeignKey('studio_runs.id'), nullable=False, index=True)
+    source_revision_id = Column(String, ForeignKey('studio_revisions.id'), nullable=False)
+    translation_id = Column(String, ForeignKey('studio_translations.id'), nullable=False, index=True)
+    pipeline_id = Column(String, nullable=False)
+    destination = Column(JSON, nullable=False)
+    auto_publish = Column(Boolean, nullable=False, default=False)
+    publish_mode = Column(String, nullable=False, default='create')
+    previous_delivery_id = Column(String)
+    status = Column(String, nullable=False, default='waiting_translation', index=True)
+    draft_id = Column(String, ForeignKey('content_drafts.id'))
+    error = Column(Text)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (Index('ux_studio_delivery_source_pipeline', 'source_revision_id', 'pipeline_id', unique=True),)

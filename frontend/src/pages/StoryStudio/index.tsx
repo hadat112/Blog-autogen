@@ -3,15 +3,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowUp, ExternalLink, History, LoaderCircle, Plus, Send, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { studio } from '../../api/storyStudio';
-import { getPipelines } from '../../api/client';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
-import { Select } from '../../components/ui/Select';
 import { Textarea } from '../../components/ui/Textarea';
 import { CopyButton } from '../../components/ui/CopyButton';
 import { StudioDialog } from './StudioDialog';
 import { StudioSettings } from './StudioSettings';
 import { legacyFirstPart } from './storyParts';
+import { HookEditor } from './HookEditor';
+import { DistributionView } from './DistributionView';
 
 export default function StoryStudio() {
   const cache = useQueryClient();
@@ -19,9 +19,8 @@ export default function StoryStudio() {
   const runId = params.get('run') || '';
   const [page, setPage] = useState(1);
   const [messages, setMessages] = useState<Record<string, string>>({});
-  const [pipelineId, setPipelineId] = useState('');
-  const [legacyPipelines, setLegacyPipelines] = useState<Record<string, string>>({});
-  const [publishingNow, setPublishingNow] = useState(false);
+  const [hookEdits, setHookEdits] = useState<Record<string, string>>({});
+  const [activePart, setActivePart] = useState<'part_1' | 'part_2' | 'story'>('part_1');
   const [words, setWords] = useState(3000);
   const [modal, setModal] = useState<'options' | 'settings' | 'history' | null>(null);
   const [error, setError] = useState('');
@@ -34,7 +33,6 @@ export default function StoryStudio() {
   const messageKey = runId || 'new';
   const message = messages[messageKey] || '';
   const status = useQuery({ queryKey: ['studio-status'], queryFn: studio.status, refetchInterval: 3000 });
-  const pipelines = useQuery({ queryKey: ['pipelines', 'available'], queryFn: () => getPipelines(true).then(result => result.data) });
   const history = useQuery({ queryKey: ['studio-runs', page], queryFn: () => studio.runs(page), refetchInterval: 3000 });
   const detail = useQuery({ queryKey: ['studio-run', runId], queryFn: () => studio.run(runId), enabled: !!runId,
     refetchInterval: query => ['queued', 'running', 'publishing'].includes(query.state.data?.status || '') ? 2000 : false });
@@ -42,22 +40,21 @@ export default function StoryStudio() {
   const revision = run?.revisions?.at(-1);
   const draft = revision?.content;
   const working = !!run && ['queued', 'running'].includes(run.status);
-  const canRevise = !!draft && ['awaiting_review', 'publish_failed'].includes(run?.status || '');
-  const pinnedPipelineId = run?.payload.pipeline_id || run?.publication?.pipeline_id;
-  const activePipelineId = runId ? pinnedPipelineId || legacyPipelines[runId] || '' : pipelineId;
-  const availablePipelines = (pipelines.data || []).filter(pipeline => pipeline.is_active && pipeline.language?.trim() && pipeline.step_accounts?.wp
-    && (!runId || pinnedPipelineId || pipeline.language.trim().toLowerCase() === run?.payload.language.trim().toLowerCase()));
-  const selectedPipeline = availablePipelines.find(pipeline => pipeline.id === activePipelineId);
-  const pipelineName = run?.payload.pipeline_snapshot?.name || run?.publication?.pipeline_name || selectedPipeline?.name;
-  const canPublish = !!draft && ['awaiting_review', 'approved', 'publish_failed'].includes(run?.status || '');
+  const isMaster = run?.payload.workflow === 'english_master_v1';
+  const canRevise = !!draft && (['awaiting_review', 'publish_failed'].includes(run?.status || '') || isMaster && run?.status === 'approved');
+  const canFinalize = !!draft && ['awaiting_review', 'approved'].includes(run?.status || '');
   const isPublished = run?.status === 'published';
   const postCreated = isPublished || run?.status === 'wordpress_created';
-  const publishing = publishingNow || run?.status === 'publishing';
+  const publishing = run?.status === 'publishing';
+  const hookKey = `${runId}:${revision?.version || 0}`;
+  const savedHook = draft?.hook || draft?.story.split('\n\n')[0] || '';
+  const hookValue = hookEdits[hookKey] ?? savedHook;
+  const hookDirty = hookValue.trim() !== savedHook;
   const hasParts = !!draft?.part_1?.trim() && draft.story.startsWith(draft.part_1);
   const part1 = hasParts ? draft!.part_1! : draft ? legacyFirstPart(draft.story) : '';
   const part1Words = part1.match(/\S+/gu)?.length || 0;
-  const validOptions = !!selectedPipeline && Number.isInteger(words) && words >= 1 && words <= 10000;
-  const canSend = !pending && !!message.trim() && (runId ? canRevise : !!status.data?.active_index_version && validOptions);
+  const validOptions = Number.isInteger(words) && words >= 1 && words <= 10000;
+  const canSend = !pending && !!message.trim() && (runId ? canRevise && !(isMaster && hookDirty) : !!status.data?.active_index_version && validOptions);
   const revisionMessages = run?.audit?.flatMap(event => {
     const data = event.data as { decision?: string; note?: string; draft_version?: number } | null;
     return event.event === 'reviewed' && data?.decision === 'revise' && data.note
@@ -83,7 +80,7 @@ export default function StoryStudio() {
     } catch (e) {
       const failure = e as { response?: { data?: { message?: string; detail?: string } } };
       const text = failure.response?.data?.message || failure.response?.data?.detail;
-      setError(typeof text === 'string' ? text : 'Could not send. Your message is saved here; please retry.');
+      setError(typeof text === 'string' ? text : e instanceof Error && !('response' in e) ? e.message : 'Could not send. Your message is saved here; please retry.');
       await cache.invalidateQueries({ queryKey: ['studio-run', runId] });
     } finally { busy.current = false; setPending(false); }
   }
@@ -95,42 +92,36 @@ export default function StoryStudio() {
     const text = message.trim();
     const key = messageKey;
     const signature = JSON.stringify(runId ? { runId, version: run?.draft_version, text }
-      : { text, pipelineId, words });
+      : { text, words, language: 'English' });
     await perform(signature, async requestId => {
       if (runId && run) {
+        if (hookDirty) throw new Error('Save your manual hook edit before requesting an AI revision.');
         await studio.review(run.id, { decision: 'revise', note: text, draft_version: run.draft_version, request_id: requestId });
       } else {
-        const created = await studio.start({ brief: text, pipeline_id: pipelineId, target_words: words, request_id: requestId });
+        const created = await studio.start({ brief: text, target_words: words, request_id: requestId });
         setParams({ run: created.id });
       }
       setMessages(previous => ({ ...previous, [key]: '' }));
     });
   }
-  async function publishStory() {
-    if (!run || !canPublish || busy.current) return;
-    if (!activePipelineId) { setModal('options'); return; }
-    setPublishingNow(true);
-    try {
-      await perform(`publish:${run.id}:${run.draft_version}:${activePipelineId}`, async requestId => {
-        const result = await studio.publish(run.id, { draft_version: run.draft_version, pipeline_id: activePipelineId, request_id: requestId });
-        cache.setQueryData(['studio-run', run.id], (previous: typeof run) => previous ? { ...previous, ...result.data } : result.data);
-      });
-    } finally { setPublishingNow(false); }
+  async function saveHook() {
+    if (!run || !canRevise || !hookDirty || !hookValue.trim()) return;
+    await perform(`hook:${run.id}:${run.draft_version}:${hookValue.trim()}`, requestId => studio.saveHook(run.id, {
+      draft_version: run.draft_version, hook: hookValue.trim(), request_id: requestId,
+    }));
   }
-  const pipelineControl = <label className="block min-w-0 text-sm">
-    <span className="sr-only">Pipeline</span>
-    <Select aria-label="Pipeline" className="h-8 min-w-0 truncate py-1 text-xs" value={activePipelineId}
-      disabled={!!pinnedPipelineId || pending || pipelines.isPending || (!!runId && !run)}
-      onChange={event => {
-        const value = event.currentTarget.value;
-        if (runId) setLegacyPipelines(previous => ({ ...previous, [runId]: value }));
-        else setPipelineId(value);
-      }}>
-      <option value="">{pipelines.isPending ? 'Loading pipelines…' : 'Choose pipeline'}</option>
-      {pinnedPipelineId && !selectedPipeline && <option value={pinnedPipelineId}>{pipelineName || 'Saved pipeline'} · {run?.payload.language}</option>}
-      {availablePipelines.map(pipeline => <option key={pipeline.id} value={pipeline.id}>{pipeline.name} · {pipeline.language}</option>)}
-    </Select>
-  </label>;
+  async function finalizeStory() {
+    if (!run || !canFinalize || busy.current || !hookValue.trim()) return;
+    await perform(`finalize:${run.id}:${run.draft_version}:${hookValue.trim()}`, async requestId => {
+      let version = run.draft_version;
+      if (isMaster && hookDirty) {
+        const saved = await studio.saveHook(run.id, { draft_version: version, hook: hookValue.trim(), request_id: requestId + ':hook' });
+        version = saved.draft_version;
+      }
+      await studio.finalize(run.id, { draft_version: version, request_id: requestId });
+      setParams({ run: run.id, view: 'distribution', version: String(version) });
+    });
+  }
   const recentStories = <div className="flex min-h-0 flex-1 flex-col gap-3">
     <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain">
       {history.data?.map(item => <button key={item.id} aria-current={item.id === runId ? 'page' : undefined}
@@ -147,12 +138,18 @@ export default function StoryStudio() {
     </div>
   </div>;
 
+  const distributionVersion = Number(params.get('version'));
+  if (runId && params.get('view') === 'distribution' && Number.isInteger(distributionVersion) && distributionVersion > 0) {
+    return <DistributionView key={`${runId}:${distributionVersion}`} runId={runId} version={distributionVersion}
+      defaultAccountId={status.data?.settings.account_id} onBack={() => setParams({ run: runId })} />;
+  }
+
   return <div className="flex h-full min-h-0 flex-col overflow-hidden text-content-primary">
     <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border-default pb-3">
       <div className="flex min-w-0 items-center gap-2">
         <Button size="sm" variant="outline" disabled={pending} onClick={() => { selectRun(''); input.current?.focus(); }}><Plus size={15} className="mr-1.5" />New story</Button>
         <Button size="icon" variant="ghost" className="md:hidden" aria-label="History" onClick={() => setModal('history')}><History size={18} /></Button>
-        <span className="hidden truncate text-xs text-content-secondary lg:block">{run ? `${pipelineName || run.payload.language} · ${run.payload.target_words.toLocaleString()} words` : 'Your writing desk'}</span>
+        <span className="hidden truncate text-xs text-content-secondary lg:block">{run ? `${run.payload.language} · ${run.payload.target_words.toLocaleString()} words` : 'English source → Hook review → Translate & publish'}</span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <Button size="icon" variant="ghost" aria-label="Writing options" title="Writing options" onClick={() => setModal('options')}><SlidersHorizontal size={18} /></Button>
@@ -170,7 +167,7 @@ export default function StoryStudio() {
             {!runId && <div className="flex min-h-48 flex-col items-center justify-center space-y-3 py-8 text-center sm:py-16">
               <div className="rounded-2xl bg-accent/10 p-3 text-accent"><Sparkles size={24} /></div>
               <h1 className="text-2xl font-semibold tracking-tight">What story shall we tell?</h1>
-              <p className="max-w-sm text-sm leading-6 text-content-secondary">Start with a character, an unexpected moment, or a question. Shape the story together, one message at a time.</p>
+              <p className="max-w-sm text-sm leading-6 text-content-secondary">Describe your idea in any language. Your story will be written in English; choose translation destinations after reviewing the hook.</p>
             </div>}
             {runId && detail.isPending && <p role="status" className="text-sm text-content-secondary">Loading story…</p>}
             {detail.isError && runId && <div role="alert" className="space-y-2"><p>Could not load this story.</p><Button variant="outline" onClick={() => detail.refetch()}>Reload story</Button></div>}
@@ -183,7 +180,7 @@ export default function StoryStudio() {
               </div>)}
               <div className="flex items-center gap-2 text-xs text-content-secondary">
                 {working ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} className="text-accent" />}
-                {working ? 'Writing story…' : publishing ? 'Publishing to WordPress…' : isPublished ? 'Published · Final story' : postCreated ? 'Post created in WordPress' : canRevise ? `Ready to publish · Version ${revision?.version}` : run.status}
+                {working ? 'Writing story…' : publishing ? 'Publishing to WordPress…' : isPublished ? 'Published · Final story' : postCreated ? 'Post created in WordPress' : canRevise ? `Review hook · Version ${revision?.version}` : run.status}
               </div>
               {run.error && <div role="alert" className="space-y-2 rounded-xl border border-border-default p-4 text-sm"><p>{run.status.startsWith('publish_') ? run.error : 'Could not finish this story. Your saved work is safe.'}</p>
                 {run.status === 'failed' && <Button variant="outline" disabled={pending} onClick={() => perform(`retry:${run.id}`, requestId => studio.retry(run.id, requestId))}>Retry saved run</Button>}</div>}
@@ -192,14 +189,24 @@ export default function StoryStudio() {
                   <div className="flex items-center justify-between gap-3"><span className="text-xs font-medium text-content-secondary">TITLE</span><CopyButton label="Copy title" value={draft.title} /></div>
                   <h1 className="text-2xl font-semibold leading-snug tracking-tight sm:text-3xl">{draft.title}</h1>
                 </header>
-                <section aria-label="Part 1" className="space-y-3 rounded-xl border border-accent/15 bg-accent/5 p-4">
-                  <div className="flex items-center justify-between gap-3"><div><h2 className="text-sm font-medium">Part 1</h2><p className="mt-1 text-xs text-content-secondary">Facebook caption · {part1Words.toLocaleString()} words</p></div><CopyButton label="Copy Part 1" value={part1} /></div>
-                  {!hasParts && <p className="text-xs text-content-secondary">Opening excerpt from an earlier story. New versions include a planned cliffhanger.</p>}
-                  <div role="region" aria-label="Part 1 text" tabIndex={0} className="max-h-80 overflow-y-auto overscroll-contain whitespace-pre-wrap pr-2 leading-7 focus-visible:outline focus-visible:outline-accent">{part1}</div>
-                </section>
-                <section aria-label="Content" className="space-y-3">
-                  <div className="flex items-center justify-between gap-3"><h2 className="text-xs font-medium text-content-secondary">CONTENT · FULL STORY</h2><CopyButton label="Copy content" value={draft.story} /></div>
-                  <div className="whitespace-pre-wrap text-[17px] leading-8">{draft.story}</div>
+                {isMaster && <HookEditor value={hookValue} dirty={hookDirty} disabled={pending || !canRevise}
+                  onChange={value => setHookEdits(old => ({ ...old, [hookKey]: value }))} onSave={() => void saveHook()} />}
+                <section aria-label="Story parts" className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-default pb-3">
+                    <div className="flex gap-1" role="tablist" aria-label="Story parts">
+                      {(['part_1', 'part_2', 'story'] as const).map(part => <button key={part} role="tab" aria-selected={activePart === part}
+                        aria-controls="studio-story-panel" id={`studio-tab-${part}`} onClick={() => setActivePart(part)}
+                        className={'rounded-lg px-3 py-2 text-sm ' + (activePart === part ? 'bg-accent/10 font-medium text-accent' : 'text-content-secondary hover:bg-surface-subtle')}>
+                        {part === 'story' ? 'Full story' : part === 'part_1' ? 'Part 1' : 'Part 2'}</button>)}
+                    </div>
+                    <CopyButton label={activePart === 'story' ? 'Copy content' : activePart === 'part_1' ? 'Copy Part 1' : 'Copy Part 2'}
+                      value={activePart === 'story' ? draft.story : activePart === 'part_1' ? part1 : draft.part_2 || draft.story.slice(part1.length).trimStart()} />
+                  </div>
+                  {activePart === 'part_1' && <p className="text-xs text-content-secondary">Facebook caption · includes hook · {part1Words.toLocaleString()} words{!hasParts ? ' · excerpt from an earlier story' : ''}</p>}
+                  <div id="studio-story-panel" role="tabpanel" aria-labelledby={`studio-tab-${activePart}`} tabIndex={0} className="whitespace-pre-wrap text-[17px] leading-8">
+                    {activePart === 'story' ? draft.story : activePart === 'part_1' ? part1 : draft.part_2 || draft.story.slice(part1.length).trimStart()}
+                  </div>
+                  {hookDirty && <p role="status" className="text-xs text-content-secondary">Save the hook to update the story text and copy actions below.</p>}
                 </section>
               </article>}
               {(run.revisions?.length || 0) > 1 && <details className="border-t border-border-default pt-4 text-sm"><summary className="cursor-pointer text-content-secondary">Previous versions</summary>
@@ -232,13 +239,13 @@ export default function StoryStudio() {
                   }
                 }}
                 className="min-h-12 max-h-32 resize-none border-0 bg-transparent p-0 text-[15px] leading-6 shadow-none focus-visible:ring-0"
-                placeholder={working ? 'Writing your story…' : publishing ? 'Publishing your story…' : postCreated ? 'Post created in WordPress. Start a new story to keep writing.' : run?.status === 'approved' ? 'Ready to publish this approved story.' : run?.status === 'publish_unknown' ? 'Check WordPress to verify the publication result.' : run?.status === 'failed' ? 'Retry the saved run to continue.' : runId ? 'What would you like to change?' : 'Tell me your story idea…'} />
+                placeholder={working ? 'Writing your story…' : publishing ? 'Publishing your story…' : postCreated ? 'Post created in WordPress. Start a new story to keep writing.' : run?.status === 'approved' ? 'Ask AI to improve only the hook…' : run?.status === 'publish_unknown' ? 'Check WordPress to verify the publication result.' : run?.status === 'failed' ? 'Retry the saved run to continue.' : runId ? isMaster ? 'What should AI improve in the hook?' : 'What would you like to change?' : 'Tell me your story idea…'} />
               <div className="mt-2 flex items-center justify-between gap-2">
-                <div className="min-w-0 max-w-56 flex-1">{pipelineControl}</div>
+                <span className="min-w-0 flex-1 text-xs text-content-secondary">{run ? `${run.payload.language}${isMaster ? ' · hook edits only' : ' · earlier workflow'}` : 'English master'}</span>
                 <div className="flex shrink-0 items-center gap-2">
-                  {draft && <Button type="button" size="sm" variant="outline" disabled={pending || !canPublish}
-                    onClick={() => void publishStory()}>
-                    {publishing ? <LoaderCircle size={14} className="mr-1 animate-spin" /> : <Send size={14} className="mr-1" />}{publishing ? 'Publishing…' : isPublished ? 'Published' : postCreated ? 'Post created' : 'Publish'}
+                  {draft && <Button type="button" size="sm" variant="outline" disabled={pending || !canFinalize || !hookValue.trim()}
+                    onClick={() => void finalizeStory()}>
+                    <Send size={14} className="mr-1" />Finalize & translate
                   </Button>}
                   <Button type="submit" size="icon" aria-label={runId ? 'Send revision' : 'Write story'} title={runId ? 'Send revision' : 'Write story'} disabled={!canSend} className="rounded-xl">
                     {pending ? <LoaderCircle size={17} className="animate-spin" /> : <ArrowUp size={18} />}
@@ -254,10 +261,7 @@ export default function StoryStudio() {
       </div>
     </div>
     {modal === 'options' && <StudioDialog title="Writing options" onClose={() => setModal(null)}>
-      <p className="text-sm leading-6 text-content-secondary">{run ? `This story is written in ${run.payload.language}. Its publishing pipeline must use the same language. Word target changes apply to your next story.` : 'The pipeline supplies the story language and WordPress destination. AI writing uses your Studio AI settings.'}</p>
-      {pipelineControl}
-      {pipelines.isError && <p role="alert" className="text-sm text-status-danger">Could not load pipelines. <button className="underline" onClick={() => pipelines.refetch()}>Reload pipelines</button></p>}
-      {!pipelines.isPending && !availablePipelines.length && !pinnedPipelineId && <p className="text-sm text-content-secondary">No matching publishing pipeline. Add an active pipeline with a language and WordPress account in Pipelines.</p>}
+      <p className="text-sm leading-6 text-content-secondary">New stories are written in English. Review the hook first, then choose pipelines in Translate & publish. Word target changes apply to your next story.</p>
       <label className="block space-y-1 text-sm">Target words<Input type="number" min={1} max={10000} value={words} onChange={event => setWords(Number(event.target.value))} /></label>
       {(!Number.isInteger(words) || words < 1 || words > 10000) && <p className="text-sm text-status-danger">Enter a whole-number word target between 1 and 10,000.</p>}
       <div className="flex justify-end"><Button onClick={() => setModal(null)}>Done</Button></div>

@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
-from app.api.routes import story_studio, accounts, article_workflows, content_drafts, generation_jobs, jobs, languages, model_benchmarks, pattern_collection_sources, patterns, pipelines, rewrite_jobs, settings, text_story_jobs, theme_rules
+from app.api.routes import studio_distribution, story_studio, accounts, article_workflows, content_drafts, generation_jobs, jobs, languages, model_benchmarks, pattern_collection_sources, patterns, pipelines, rewrite_jobs, settings, text_story_jobs, theme_rules
 from app.services.language_service import LanguageService
 from app.db.session import Base, engine
 from app.db.session import SessionLocal
@@ -65,6 +65,7 @@ app.add_middleware(
 )
 
 app.include_router(story_studio.router)
+app.include_router(studio_distribution.router)
 app.include_router(accounts.router)
 app.include_router(pipelines.router)
 app.include_router(jobs.router)

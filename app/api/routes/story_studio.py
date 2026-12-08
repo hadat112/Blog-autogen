@@ -44,6 +44,35 @@ class Publish(Request):
     pipeline_id: str | None = None
 
 
+class HookEdit(Request):
+    draft_version: int = Field(gt=0)
+    hook: str = Field(min_length=1, max_length=6000)
+
+
+@router.post("/runs/{run_id}/hook")
+def save_hook(run_id: str, body: HookEdit, db: Session = Depends(get_db)):
+    try:
+        return serialize(StudioStore(db).save_hook(run_id, body.draft_version, body.hook, body.request_id))
+    except LookupError:
+        raise HTTPException(404, "Run not found")
+    except Conflict as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/runs/{run_id}/finalize")
+def finalize(run_id: str, body: Publish, db: Session = Depends(get_db)):
+    try:
+        return serialize(StudioStore(db).finalize(run_id, body.draft_version, body.request_id))
+    except LookupError:
+        raise HTTPException(404, "Run not found")
+    except Conflict as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 def setting(db, key):
     row = db.get(AppSetting, key)
     return row.value if row else {}
@@ -126,22 +155,14 @@ def get_build(index_id: str, db: Session = Depends(get_db)):
 def start(body: Start, db: Session = Depends(get_db)):
     if not body.brief.strip():
         raise HTTPException(422, "A story idea is required")
+    # New masters always start in English; destinations belong to distribution.
+    payload = {"brief": body.brief, "language": "English", "target_words": body.target_words,
+               "workflow": "english_master_v1"}
     existing = db.scalar(select(StudioRun).where(StudioRun.request_id == body.request_id))
     if existing:
-        supplied = {"brief": body.brief, "target_words": body.target_words}
-        supplied.update({"pipeline_id": body.pipeline_id} if body.pipeline_id else {"language": body.language})
-        if any(existing.payload.get(key) != value for key, value in supplied.items()):
+        if any(existing.payload.get(key) != value for key, value in payload.items()):
             raise HTTPException(409, "Request ID already used with different input")
         return serialize(existing)
-    payload = body.model_dump(exclude={"request_id"}, exclude_none=True)
-    if body.pipeline_id:
-        try:
-            snapshot = pipeline_snapshot(db, body.pipeline_id)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        payload.update(language=snapshot["language"], pipeline_snapshot=snapshot)
-    elif not (body.language or "").strip():
-        raise HTTPException(422, "Choose a pipeline with a story language")
     if not existing:
         heartbeat = setting(db, "studio_worker").get("heartbeat")
         try:
@@ -173,7 +194,8 @@ def detail(run_id: str, db: Session = Depends(get_db)):
         run = store.get_run(run_id)
     except LookupError:
         raise HTTPException(404, "Run not found")
-    attempts = db.scalars(select(StudioAttempt).where(StudioAttempt.run_id == run_id)).all()
+    attempts = db.scalars(select(StudioAttempt).where(StudioAttempt.run_id == run_id,
+        ~StudioAttempt.step.like("translation:%"))).all()
     usage = {
         "calls": len(attempts),
         "input_tokens": sum((a.usage or {}).get("prompt_tokens", (a.usage or {}).get("input_tokens", 0)) for a in attempts),
