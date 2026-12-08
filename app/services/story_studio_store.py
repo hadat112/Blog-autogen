@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db.models import StudioRun, StudioRevision, StudioAudit
 
 
-PROMPT_VERSION = "studio-v6.0"
+PROMPT_VERSION = "studio-v6.1"
 RUBRIC_VERSION = "studio-opening-qa-v1"
 
 

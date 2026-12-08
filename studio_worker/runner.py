@@ -16,6 +16,7 @@ from studio_worker.outputs import (validate_outline, compose_story_parts, openin
                                    apply_opening_repair, first_part_target, validate_story_parts)
 from studio_worker.novelty import NoveltyPlanner
 from studio_worker.story_parts import fit_first_part
+from studio_worker.writing_rules import ENGLISH_STORY_LOCALE, HOOK_WRITING_RULES, HOOK_CANDIDATE_RULES, STORY_LOCALE_RULES
 
 
 TITLE_GUIDANCE = (
@@ -50,6 +51,8 @@ def run_story(db, run_id):
     revision = run.draft_version
     novelty = NoveltyPlanner(db, run, index, provider, embedding_provider, revision)
     writing_brief = {key: run.payload[key] for key in ("brief", "language", "target_words") if key in run.payload}
+    if hook_only:
+        writing_brief['locale'] = dict(ENGLISH_STORY_LOCALE)
     writing_brief['part_1_target_words'] = first_part_target(run.payload['target_words'])
     note = ""
     previous_content = store.revisions(run.id)[-1].content if revision else None
@@ -120,7 +123,7 @@ def run_story(db, run_id):
             from app.services.studio_source import components, replace_hook
             source = components(previous_content)
             result = ask('repair_opening',
-                'Revise only the opening hook according to the user note. Preserve every story fact, '
+                HOOK_WRITING_RULES + 'Revise only the opening hook according to the user note. Preserve every story fact, '
                 'point of view and the transition into the unchanged body. Do not alter the title or plot. '
                 'Return exactly {"hook":"revised English hook"}.',
                 {'hook': source['hook'], 'revision_note': note,
@@ -151,10 +154,13 @@ def run_story(db, run_id):
                 "remain faithful to that same story. Use abstract techniques only to improve presentation. "
             )
             outline = ask("outline", (
-            planning_instruction +
+            planning_instruction + HOOK_WRITING_RULES + HOOK_CANDIDATE_RULES +
+            (STORY_LOCALE_RULES if hook_only else '') +
             'Produce this exact structure: {"outline":"short plot with resolution",'
             '"hooks":["first opening","second opening","third opening"],"selected_hook":0,'
-            '"part_1_cliffhanger":"specific unresolved turning point near the requested Part 1 length"}. '
+            '"part_1_cliffhanger":"specific unresolved turning point near the requested Part 1 length",'
+            '"setting":{"country":"setting country","currency":"ISO currency",'
+            '"characters":[{"name":"full local name","role":"relationship in this story"}],"places":["local place name"]}}. '
             "Plan a suspenseful Part 1 breakpoint using events from this same story, and resolve it in Part 2. "
             "Hooks must be exactly three strings and selected_hook must be an integer from zero to two."
         ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft,
@@ -188,7 +194,9 @@ def run_story(db, run_id):
             "For a revision, preserve the existing story except where the user's note requires changes. "
             "Keep relationships and timeline consistent. Return exactly title, part_1 and part_2 as JSON strings. "
             "Do not put part labels, a title, Markdown or a to-be-continued footer inside the story text. "
-            + TITLE_GUIDANCE
+            + TITLE_GUIDANCE + (STORY_LOCALE_RULES if hook_only else '') +
+            'Follow the planned setting register. Preserve the selected 3–4-sentence hook verbatim; '
+            'continue naturally after it without repeating its incident or reintroducing the cast.'
             ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
             compose_story_parts(outline, draft, run.payload['target_words'], check_length=False)
             run.artifacts = {**(run.artifacts or {}), draft_key: draft}
@@ -227,7 +235,7 @@ def run_story(db, run_id):
             from app.services.studio_source import components, replace_hook
             source = components(state['draft'])
             result = ask('repair_opening',
-                'Improve only the English hook using the independent editor feedback. Preserve story facts, '
+                HOOK_WRITING_RULES + 'Improve only the English hook using the independent editor feedback. Preserve story facts, '
                 'point of view and transition. Return exactly {"hook":"improved hook"}.',
                 {'hook': source['hook'], 'qa': state['qa'], 'following_text': source['part_1_body'][:900],
                  'factual_context': (state.get('outline') or {}).get('outline', '')[:1800]})
