@@ -221,11 +221,11 @@ The release packages include a prebuilt frontend served by FastAPI from:
 frontend/dist
 ```
 
-The user does not need Node.js.
+The user does not need Node.js. The installer uses locked `requirements-release.txt` and checks the full Studio stack, including LangGraph, NumPy and telemetry. Packaging keeps the project version unchanged, so Windows and Mac can share one version. Use `python packaging/release_builder.py --platform all` to build both. Standard archives exclude runtime data; explicit private transfers can include a prepared DB/config via `--data-db` and `--config`. See `packaging/PACKAGING_GUIDE.md`.
 
 ### Build Windows Release
 
-On a build machine with Node 20.19+ or 22.12+:
+On a build machine with Python 3.11, uv, pnpm and Node 24 (`nvm use`):
 
 ```bash
 ./packaging/build_windows_release.command
@@ -239,7 +239,7 @@ release/StoryAutogen-Windows-v<MAJOR.MINOR.PATCH>.zip
 
 ### Build macOS Release
 
-On a build machine with Node 20.19+ or 22.12+:
+On a build machine with Python 3.11, uv, pnpm and Node 24 (`nvm use`):
 
 ```bash
 ./packaging/build_mac_release.command
@@ -295,7 +295,7 @@ Use the dashboard to manage accounts, configure legacy pipelines, run prompts/UR
 
 - Each new article translates its chunks in sequence. The AI account sets the maximum concurrent requests shared across pipelines.
 - New Rewrite, Pattern Analysis, and Generate Story calls make one attempt and never silently switch models.
-- Before the first schema upgrade, file-based SQLite installs create a timestamped backup under `var/backups/`.
+- Before a pending schema upgrade, the release launcher creates a timestamped SQLite backup under `var/backups/`; legacy unversioned DB bootstrap also backs up its source.
 - A `publish_unknown` draft means WordPress may have created the post after a timeout. Verify WordPress before attempting any manual reconciliation; the app does not automatically retry and risk a duplicate.
 
 ### Mode C: Packaged Local Web App

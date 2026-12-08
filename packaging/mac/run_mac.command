@@ -31,8 +31,8 @@ cd "$PROJECT_ROOT" || {
 }
 
 echo "Starting Story Autogen from: $PROJECT_ROOT"
-echo "URL: http://127.0.0.1:8000"
-echo "Keep this Terminal window open while using the app."
+echo "URL: http://127.0.0.1:${STORY_AUTOGEN_PORT:-8000}"
+echo "Keep this Terminal open. Ctrl+C stops the app and Studio worker."
 echo
 
 if [ ! -x "$VENV_PYTHON" ]; then
@@ -42,24 +42,13 @@ if [ ! -x "$VENV_PYTHON" ]; then
   exit 1
 fi
 
-if ! "$VENV_PYTHON" -c 'import fastapi, uvicorn' >/dev/null 2>&1; then
-  echo "ERROR: FastAPI/Uvicorn are not installed in .venv."
-  echo "Run install_mac.command to repair the installation, then retry."
+if ! "$VENV_PYTHON" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 11))'; then
+  echo "ERROR: Python 3.11 is required. Recreate .venv with install_mac.command."
   pause_before_exit
   exit 1
 fi
-
 if [ ! -f "$LAUNCHER" ]; then
-  echo "ERROR: app_launcher.py was not found in the release."
-  pause_before_exit
-  exit 1
-fi
-
-if lsof -nP -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "ERROR: Port 8000 is already in use."
-  echo "Close the other app using port 8000, then run this file again."
-  echo
-  lsof -nP -iTCP:8000 -sTCP:LISTEN || true
+  echo "ERROR: Application launcher is missing. Extract the complete release."
   pause_before_exit
   exit 1
 fi

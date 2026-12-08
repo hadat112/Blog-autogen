@@ -65,7 +65,7 @@ const Settings = () => {
     proxy_urls: [],
     ai_request_timeout: 300,
     translation_chunk_size: 50000,
-    auto_collect_patterns: true,
+    auto_collect_patterns: false,
     default_ai_enrichment: false,
     enrichment_ai_account_id: '',
   });
@@ -97,7 +97,7 @@ const Settings = () => {
         proxy_urls: data.proxy_urls || (data.proxy_url ? [data.proxy_url] : []),
         ai_request_timeout: data.ai_request_timeout || 300,
         translation_chunk_size: data.translation_chunk_size || 6000,
-        auto_collect_patterns: data.auto_collect_patterns ?? true,
+        auto_collect_patterns: data.auto_collect_patterns ?? false,
         default_ai_enrichment: data.default_ai_enrichment ?? false,
         enrichment_ai_account_id: data.enrichment_ai_account_id || '',
       } as AppSettings;

@@ -1,98 +1,33 @@
-STORY AUTOGEN - macOS RELEASE GUIDE
+STORY AUTOGEN - MAC RELEASE
 
-This release runs the local dashboard at:
-http://127.0.0.1:8000
+1. Extract the complete ZIP into a NEW folder.
+2. Install Python 3.11.x. Windows users: enable Add Python to PATH.
+3. Run install_mac.command; on macOS right-click and choose Open.
+4. Wait for Install complete. No Node.js, pnpm or uv is needed on this machine.
+5. Run run_mac.command. Keep the terminal open. Ctrl+C stops API and Studio worker.
+6. Open http://127.0.0.1:8000 if the browser does not open automatically.
 
-Requirements
-------------
+Installation uses locked requirements-release.txt and checks backend, LangGraph,
+SQLite checkpointer, NumPy and telemetry. Internet/PyPI access is required on
+first install. If installation fails, read the error and run it again. Do not
+copy .venv between machines; recreate it with the installer.
 
-- macOS
-- Python 3.11.x
-- Internet access for the first installation (PyPI downloads)
-- A web browser
+Data: var/story_autogen.db contains accounts, sources, Studio stories, vectors,
+translations and publication receipts. The installer never resets this data.
+A private prepared release already contains its migrated DB: do not replace it
+with the older version-12 DB. See PRIVATE_DATA.txt if present.
 
-Install from Finder
--------------------
+Automatic collection of additional source articles defaults to OFF. The existing
+library is retained. New generated stories, translations, usage, receipts and
+recovery checkpoints continue to be stored.
 
-1. Unzip the versioned StoryAutogen-Mac-v<MAJOR.MINOR.PATCH>.zip. Do not move the
-   individual files out of the extracted StoryAutogen-Mac-v<MAJOR.MINOR.PATCH>
-   folder.
-2. Install Python 3.11.x from https://www.python.org/downloads/macos/ if needed.
-3. In Finder, right-click install_mac.command and choose Open.
-4. If macOS asks for confirmation, choose Open again.
-5. Wait until the installer says "Install complete". It creates or reuses the
-   local .venv folder; no sudo or administrator password is needed.
-6. Right-click run_mac.command and choose Open.
+The launcher waits for the worker before opening the browser. It stops the API
+if the worker crashes, and backs up a versioned DB before pending schema upgrades.
+If port 8000 is occupied, stop the old app instead of starting a second copy.
 
-Run from Terminal to see errors
---------------------------------
+For transfer/embedding details, read TRANSFER_DATA.txt. A localhost embedding
+router still refers to this machine. Existing vectors do not need rebuilding,
+but semantic queries require access to the same embedding model/provider.
 
-Open Terminal, drag the extracted StoryAutogen-Mac-v<MAJOR.MINOR.PATCH> folder into
-the Terminal window, press Enter, then run:
-
-  ./install_mac.command
-  ./run_mac.command
-
-If macOS says permission is denied, run this once from that folder:
-
-  chmod +x install_mac.command run_mac.command
-
-The Terminal window must remain open while the app is running. Press Ctrl+C to
-stop it cleanly. The run script keeps the window open after an error so the
-message can be read.
-
-Gatekeeper
-----------
-
-Downloaded .command files may be blocked. Do not double-click repeatedly:
-right-click the file, choose Open, then confirm Open. If it is still blocked,
-open System Settings > Privacy & Security, look for the blocked application
-message, choose Allow Anyway, and then right-click the file and choose Open.
-
-Internet or PyPI errors
------------------------
-
-The installer needs PyPI only to download Python packages. If it reports
-"INSTALL FAILED", installation is not complete and the app must not be run.
-Check that the Mac can browse the Internet, disable a VPN/proxy temporarily if
-appropriate, then run install_mac.command again. A firewall or corporate
-network may need to allow pypi.org and files.pythonhosted.org. Do not use sudo.
-
-Port 8000 is already in use
----------------------------
-
-The launcher will show the process using port 8000 and stop without starting a
-second server. Close the other local app, or stop its Terminal with Ctrl+C,
-then run run_mac.command again. The app intentionally does not switch to a
-different port because its documented URL is http://127.0.0.1:8000.
-
-Confirm the app is running
---------------------------
-
-The Terminal should show the URL above and remain open. A browser should open
-automatically. You can confirm manually by opening:
-
-  http://127.0.0.1:8000
-
-The Story Autogen dashboard should load. If the browser shows a connection
-error, read the Terminal output first and run the installer again if it reports
-missing dependencies.
-
-Included application notes
---------------------------
-
-- Local data is stored in var/story_autogen.db.
-- Pending local images live under var/uploads.
-- Database migration backups are stored under var/backups.
-- Configure AI, WordPress, Facebook, and Telegram accounts in the dashboard.
-
-Developer smoke test
---------------------
-
-From the project root, run:
-
-  python3 packaging/smoke_test.py
-
-This creates a temporary clean virtual environment, installs the project,
-imports the main dependencies, starts the server, verifies GET / returns HTTP
-200, and removes the server and temporary environment afterward.
+A sent publication may finish after cancellation. Reconcile unknown WordPress
+results before retrying. Do not share private releases containing accounts/keys.

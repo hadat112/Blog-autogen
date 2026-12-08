@@ -1,39 +1,33 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+set "PROJECT_ROOT=%~dp0"
+if not exist "%PROJECT_ROOT%pyproject.toml" set "PROJECT_ROOT=%~dp0..\..\"
+cd /d "%PROJECT_ROOT%"
 title Story Autogen
-
-echo Starting Story Autogen...
-echo URL: http://127.0.0.1:8000
-echo Keep this window open while using the tool.
-echo.
-
 if not exist ".venv\Scripts\python.exe" (
-  echo ERROR: .venv is missing. Run install_windows.bat first.
-  pause
-  exit /b 1
+  echo Run install_windows.bat first. Do not copy .venv from another machine.
+  goto :fail
 )
-.venv\Scripts\python.exe -c "import fastapi, uvicorn" >nul 2>&1
+.venv\Scripts\python.exe -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))"
 if errorlevel 1 (
-  echo ERROR: FastAPI/Uvicorn are not installed in .venv.
-  echo Run install_windows.bat to repair the installation.
-  pause
-  exit /b 1
+  echo Python 3.11 is required. Rename .venv and rerun the installer.
+  goto :fail
 )
-
-netstat -ano | findstr /R /C:":8000 .*LISTENING" >nul
-if not errorlevel 1 (
-  echo ERROR: Port 8000 is already in use.
-  echo Close the other application using it, then run this file again.
-  netstat -ano | findstr /R /C:":8000 .*LISTENING"
-  pause
-  exit /b 1
+set "LAUNCHER=app_launcher.py"
+if not exist "%LAUNCHER%" set "LAUNCHER=packaging\app_launcher.py"
+if not exist "%LAUNCHER%" (
+  echo Application launcher is missing. Extract the complete release.
+  goto :fail
 )
-
-.venv\Scripts\python.exe app_launcher.py
+echo Keep this window open. Ctrl+C stops the app and Studio worker.
+.venv\Scripts\python.exe "%LAUNCHER%"
 set "STATUS=%ERRORLEVEL%"
 echo.
-if "%STATUS%"=="0" echo Story Autogen stopped.
-if not "%STATUS%"=="0" echo Story Autogen stopped with exit code %STATUS%.
+echo Story Autogen stopped with exit code %STATUS%.
+if not "%STATUS%"=="0" echo Review the error above. Run the installer again if dependencies are missing.
 pause
 exit /b %STATUS%
+
+:fail
+pause
+exit /b 1

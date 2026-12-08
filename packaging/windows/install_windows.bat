@@ -1,18 +1,27 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+set "PROJECT_ROOT=%~dp0"
+if not exist "%PROJECT_ROOT%pyproject.toml" set "PROJECT_ROOT=%~dp0..\..\"
+cd /d "%PROJECT_ROOT%"
+if not exist "pyproject.toml" (
+  echo Extract the complete release into one folder before installing.
+  goto :fail
+)
 title Install Story Autogen
 
-echo Story Autogen Windows installer
-echo.
-
+echo Story Autogen - Python 3.11 installer
 if exist ".venv\Scripts\python.exe" (
   .venv\Scripts\python.exe -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))"
   if errorlevel 1 (
-    echo Move the older .venv aside and rerun this installer.
+    echo Rename the old .venv folder, then rerun this installer with Python 3.11.
     goto :fail
   )
   goto :install
+)
+if exist ".venv" (
+  echo This .venv was moved from another machine or is incomplete.
+  echo Rename it and rerun this installer. Keep var and config.yaml.
+  goto :fail
 )
 set "PYTHON="
 py -3.11 -V >nul 2>&1
@@ -22,34 +31,46 @@ if not defined PYTHON (
   if not errorlevel 1 set "PYTHON=python"
 )
 if not defined PYTHON (
-  echo Install Python 3.11.x from https://www.python.org/downloads/windows/
+  echo Install Python 3.11.x and enable Add Python to PATH.
   goto :fail
 )
 %PYTHON% -m venv .venv
 if errorlevel 1 goto :fail
 
 :install
-echo Upgrading pip, setuptools, and wheel...
 .venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel
 if errorlevel 1 goto :fail
-
-echo Installing project dependencies from pyproject.toml...
+if exist "requirements-release.txt" goto :locked
+if exist "release-manifest.json" (
+  echo requirements-release.txt is missing. Extract the complete release again.
+  goto :fail
+)
+echo Installing source checkout dependencies...
 .venv\Scripts\python.exe -m pip install --editable .
 if errorlevel 1 goto :fail
+goto :verify
 
-echo Verifying required imports...
-.venv\Scripts\python.exe -c "import fastapi, uvicorn, requests, yaml, tqdm, sqlalchemy, multipart"
+:locked
+echo Installing locked release dependencies...
+.venv\Scripts\python.exe -m pip install -r requirements-release.txt
+if errorlevel 1 goto :fail
+.venv\Scripts\python.exe -m pip install --no-deps --no-build-isolation --editable .
 if errorlevel 1 goto :fail
 
+:verify
+set "RUNTIME_CHECK=release_check.py"
+if not exist "%RUNTIME_CHECK%" set "RUNTIME_CHECK=packaging\release_check.py"
+.venv\Scripts\python.exe "%RUNTIME_CHECK%"
+if errorlevel 1 goto :fail
 echo.
-echo Install complete. You can now double-click run.bat.
-echo The app will open at http://127.0.0.1:8000.
+echo Install complete. Double-click run.bat.
+echo Existing var and account/settings files were preserved.
 pause
 exit /b 0
 
 :fail
 echo.
-echo INSTALL FAILED. Check Python and your Internet/PyPI connection, then run this installer again.
-echo Nothing was marked as complete.
+echo INSTALL FAILED. Check the error above and rerun this installer.
+echo Your database and settings were not deleted.
 pause
 exit /b 1

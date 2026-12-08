@@ -1,0 +1,35 @@
+STORY AUTOGEN - MOVING TO A NEW MACHINE
+
+1. Stop active jobs and exit the old app with Ctrl+C. Wait for both API and
+   Studio worker to stop before copying SQLite databases.
+2. Extract the release for the new operating system into a NEW folder.
+3. Install Python 3.11.x. Windows: enable Add Python to PATH.
+4. Copy the complete var/ folder and config.yaml from the old running release
+   beside run.bat or run_mac.command in the new folder. Do not copy .venv.
+   If this is your private prepared release with data already included, skip
+   this step: it already contains the migrated database and saved index.
+5. Run install_windows.bat or right-click install_mac.command > Open.
+   Wait for Install complete. Existing data and settings are not reset.
+6. Run run.bat or run_mac.command and keep the terminal open.
+   Open http://127.0.0.1:8000 if the browser does not open automatically.
+
+Embedding vectors, the active index, Studio stories, translations and account
+settings are stored in var/story_autogen.db. Copying that database preserves
+these; moving machines does not require rebuilding embeddings.
+
+An embedding account using localhost/127.0.0.1 refers to the NEW machine.
+Its router/provider must be available there for semantic search. Preserve the
+same embedding model and edit the existing account endpoint/key if needed.
+Writing/translation API accounts also need valid network access and credits.
+
+Do not click Build narrative index simply to move machines. It can perform
+paid AI analysis and embedding calls. Automatic source collection defaults to
+off; original library articles are retained, while new Studio work, usage,
+publication receipts and recovery data continue to be saved normally.
+
+Use Ctrl+C to stop normally. A WordPress request already sent may still finish;
+check an unknown publication outcome before retrying. Before a pending schema
+upgrade, the launcher backs up an existing versioned SQLite DB under var/backups.
+
+Private releases can contain API keys, account credentials and story data.
+Keep them private. Standard public release archives include no runtime data.

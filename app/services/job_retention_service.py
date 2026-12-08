@@ -44,6 +44,7 @@ class JobRetentionService:
         successful_states = {"wordpress_created", "published"}
         drafts = self.db.query(models.ContentDraft).filter(
             models.ContentDraft.state.in_(successful_states),
+            models.ContentDraft.kind != "studio",
             models.ContentDraft.content != "",
         ).order_by(models.ContentDraft.updated_at.desc(), models.ContentDraft.id.desc()).all()
         compacted = 0

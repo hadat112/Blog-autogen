@@ -161,7 +161,7 @@ class ArticleWorkflowService:
                     if not assembled and not recovery.get("collected"):
                         # Archive the fetched source even when it already exists. This
                         # backfills older rows that predate source_content.
-                        should_collect = SettingsManager().config.get("auto_collect_patterns", True)
+                        should_collect = SettingsManager().config.get("auto_collect_patterns", False)
                         if should_collect:
                             source_data = {
                                 "source_url": draft.source_url,

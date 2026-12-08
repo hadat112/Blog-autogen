@@ -37,7 +37,7 @@ class RewriteWorkflowService:
                 draft.image_kind = "url" if source.image_url else None
                 draft.image_source = source.image_url or None
                 db.commit()
-                if SettingsManager().config.get("auto_collect_patterns", True):
+                if SettingsManager().config.get("auto_collect_patterns", False):
                     source_data = {
                         "source_url": draft.source_url,
                         "title": source.title,

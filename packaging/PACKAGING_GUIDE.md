@@ -1,183 +1,42 @@
-# Packaging Guide
+# Release packaging
 
-Goal: create a simple zip package for non-technical users. End users only need Python, a browser, and an internet connection for the first install. They do not need Node.js or a code editor.
+End users need Python 3.11 and Internet for first install. They do not need Node, pnpm or uv.
 
-## 1. Build Machine Requirements
+## Build machine
 
-Check versions:
+Use Python 3.11, uv, pnpm and Node 24 (`nvm use`). Vite also supports Node 20.19 or >=22.12.
 
-```bash
-python3 --version
-node --version
-pnpm --version
+```sh
+.venv/bin/python packaging/release_builder.py --platform all
 ```
 
-Required:
+The two `.command` wrappers remain available for individual platforms. Both archives use the current project version; packaging never auto-bumps source/lock versions. Update pyproject.toml, uv.lock and frontend/package.json together when preparing the next version. Existing archives are never overwritten; use another output folder if rebuilding the same version.
 
-- Python 3.11.x
-- Node 20.19+ or 22.12+
-- pnpm
+The builder installs frontend dependencies with the frozen pnpm lock, builds the frontend, exports runtime Python requirements from uv.lock, stages both archives and only exposes completed ZIPs. Each includes a release manifest with version, source commit, file hashes and whether private data was included.
 
-If you use `nvm`, run:
+## Public release
 
-```bash
-nvm use
+Only allowlisted application folders, studio_worker, compiled frontend, default config resources, installers/run scripts, runtime check, locked requirements and documentation are included. Runtime DBs, config.yaml, credentials, .env, virtual environments, logs and bytecode are excluded.
+
+## Explicit private transfer
+
+```sh
+.venv/bin/python packaging/migrate_release_data.py --incoming-db story_autogen.db --studio-db var/story_autogen.db --output /private/tmp/story-prepared.db
+.venv/bin/python packaging/release_builder.py --platform all --data-db /private/tmp/story-prepared.db --config config.yaml --checkpoint-db var/studio-checkpoints.db
 ```
 
-## 2. Build Windows Release
+The incoming DB owns the business records; missing supporting accounts/pipelines and existing Studio records/index are retained from the current DB. Migration matches source content hashes before accepting transferred vectors, preserves all incoming source articles, and never calls a model. Additional articles outside the existing index stay stored but are not falsely reported as embedded.
 
-Run this on your Mac or development machine:
+`--data-db` explicitly includes its SQLite backup in var/story_autogen.db. Optional private config/checkpoints require that flag. These ZIPs contain real account credentials and must remain private. Extract into a NEW folder; do not overlay an existing running installation. The installer preserves the supplied DB and settings.
 
-```bash
-./packaging/build_windows_release.command
-```
+## Install and run
 
-Output:
+Windows: install Python 3.11 with PATH enabled, double-click install_windows.bat, then run.bat. Mac: install Python 3.11, right-click install_mac.command > Open, then run_mac.command. Keep the terminal open. Ctrl+C stops the app and worker.
 
-```text
-release/StoryAutogen-Windows-v<MAJOR.MINOR.PATCH>.zip
-```
+Installer uses requirements-release.txt, installs the local package without re-resolving runtime dependencies, and verifies the full Studio stack. Run scripts locate the project correctly from either a source checkout or release root. Launcher owns port reservation and SIGINT/SIGTERM cleanup; the browser opens after API and worker readiness. A missing/dead worker stops the API with an error rather than leaving a nonfunctional page. Versioned SQLite DBs are backed up before pending migrations.
 
-Send this zip to Windows users.
+See TRANSFER_DATA.txt for moving data without re-embedding. External AI/embedding endpoints still require valid credentials and network access; localhost refers to the destination machine.
 
-## 3. Build macOS Release
+## Verification
 
-Run:
-
-```bash
-./packaging/build_mac_release.command
-```
-
-Output:
-
-```text
-release/StoryAutogen-Mac-v<MAJOR.MINOR.PATCH>.zip
-```
-
-Send this zip to Mac users.
-
-## 4. Windows End-User Steps
-
-User requirements:
-
-- Windows 10 or Windows 11
-- Python 3.11.x
-- Internet connection for first install
-- Browser
-
-Steps:
-
-1. Extract the versioned `StoryAutogen-Windows-v<MAJOR.MINOR.PATCH>.zip`.
-2. Double-click `install_windows.bat` once.
-3. Double-click `run.bat` to start the app.
-4. Keep the black terminal window open.
-5. Open `http://127.0.0.1:8000` if the browser does not open automatically.
-
-## 5. macOS End-User Steps
-
-User requirements:
-
-- macOS
-- Python 3.11.x
-- Internet connection for first install
-- Browser
-
-Steps:
-
-1. Extract the versioned `StoryAutogen-Mac-v<MAJOR.MINOR.PATCH>.zip`.
-2. Right-click `install_mac.command`, then choose `Open`.
-3. Right-click `run_mac.command`, then choose `Open`.
-4. Keep the Terminal window open.
-5. Open `http://127.0.0.1:8000` if the browser does not open automatically.
-
-## 6. Packaging Files
-
-```text
-packaging/
-  build_windows_release.command  Builds the Windows zip from Mac/dev machine
-  build_mac_release.command      Builds the macOS zip from Mac/dev machine
-  app_launcher.py                Starts the backend and opens the browser
-  windows/install_windows.bat    Installs dependencies for Windows users
-  windows/run.bat                Starts the app for Windows users
-  mac/install_mac.command        Installs dependencies for Mac users
-  mac/run_mac.command            Starts the app for Mac users
-  legacy/                        Old setup scripts, normally not used
-```
-
-Notes:
-
-- `build_*.command` files are for the person creating release zips.
-- `.bat` files inside `packaging/windows/` are for Windows users after they receive the zip.
-
-## 7. Release Zip Contents
-
-Included:
-
-```text
-app/integrations/
-app/services/
-app/api/
-app/domain/
-app/db/
-frontend/dist/
-prompts.txt
-pyproject.toml
-app_launcher.py
-install/run script
-user README
-```
-
-At runtime the app creates `var/uploads/` for pending featured images and `var/backups/` for pre-migration SQLite backups. Release archives must include neither the developer's runtime files nor credentials.
-
-Excluded:
-
-```text
-venv/
-.venv/
-frontend/node_modules/
-tests/
-config.yaml
-credentials.json
-var/story_autogen.db
-var/uploads/
-var/backups/
-*.log
-```
-
-## 8. Common Issues
-
-Frontend build fails:
-
-```bash
-node --version
-```
-
-Use Node 20.19+ or 22.12+.
-
-Windows says `python` is not found:
-
-1. Install Python from `https://www.python.org/downloads/`.
-2. Enable `Add Python to PATH` during installation.
-3. Run `install_windows.bat` again.
-
-macOS blocks a `.command` file:
-
-1. Right-click the file.
-2. Choose `Open`.
-3. Confirm `Open` again if macOS asks.
-
-Browser does not open automatically:
-
-```text
-http://127.0.0.1:8000
-```
-
-Port 8000 is already in use:
-
-1. Close any terminal currently running the app.
-2. Run the app again.
-3. Restart the computer if the issue remains.
-
-## 9. Release Verification
-
-Before creating archives, run backend tests, frontend lint/build, and mocked Playwright journeys (`pnpm test:e2e`; run `pnpm test:e2e:install` once on a new build machine). Automated tests must not use production AI or WordPress accounts. After packaging, smoke-test legacy pipelines plus all four dedicated workflow routes with non-production accounts.
+This delivery follows the user's no-tests instruction: Python compilation, shell syntax, runtime imports, frontend typecheck/build, archive inspection and static review. Windows batch scripts are statically reviewed on the Mac build host; Windows execution is not claimed. Do not call production AI or publish posts as packaging checks.

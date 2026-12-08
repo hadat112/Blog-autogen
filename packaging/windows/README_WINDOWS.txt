@@ -1,35 +1,33 @@
-STORY AUTOGEN - WINDOWS QUICK START
+STORY AUTOGEN - WINDOWS RELEASE
 
-For first-time setup:
+1. Extract the complete ZIP into a NEW folder.
+2. Install Python 3.11.x. Windows users: enable Add Python to PATH.
+3. Run install_windows.bat; on macOS right-click and choose Open.
+4. Wait for Install complete. No Node.js, pnpm or uv is needed on this machine.
+5. Run run.bat. Keep the terminal open. Ctrl+C stops API and Studio worker.
+6. Open http://127.0.0.1:8000 if the browser does not open automatically.
 
-1. Install Python 3.11.x from:
-   https://www.python.org/downloads/
+Installation uses locked requirements-release.txt and checks backend, LangGraph,
+SQLite checkpointer, NumPy and telemetry. Internet/PyPI access is required on
+first install. If installation fails, read the error and run it again. Do not
+copy .venv between machines; recreate it with the installer.
 
-   Important: tick "Add Python to PATH" during installation.
+Data: var/story_autogen.db contains accounts, sources, Studio stories, vectors,
+translations and publication receipts. The installer never resets this data.
+A private prepared release already contains its migrated DB: do not replace it
+with the older version-12 DB. See PRIVATE_DATA.txt if present.
 
-2. Double-click install_windows.bat
+Automatic collection of additional source articles defaults to OFF. The existing
+library is retained. New generated stories, translations, usage, receipts and
+recovery checkpoints continue to be stored.
 
-3. Double-click run.bat
+The launcher waits for the worker before opening the browser. It stops the API
+if the worker crashes, and backs up a versioned DB before pending schema upgrades.
+If port 8000 is occupied, stop the old app instead of starting a second copy.
 
-4. The dashboard opens at:
-   http://127.0.0.1:8000
+For transfer/embedding details, read TRANSFER_DATA.txt. A localhost embedding
+router still refers to this machine. Existing vectors do not need rebuilding,
+but semantic queries require access to the same embedding model/provider.
 
-Notes:
-
-- Keep the black Story Autogen window open while using the tool.
-- Your local data is stored in var/story_autogen.db.
-- Add accounts in the Accounts screen.
-- Create legacy pipelines in the Pipelines screen.
-- Use Rewrite Article, Generate Story, Pattern Library, and WP Publisher from their dedicated sidebar screens.
-- Run jobs from the Dashboard screen.
-- AI accounts accept any OpenAI-compatible endpoint, API key, and model.
-- Sequential AI mode reduces rate-limit pressure; Parallel mode uses the configured concurrency per AI account.
-- Before the first database upgrade, a backup is saved under var/backups.
-- Pending local images live under var/uploads and are removed after successful publishing or draft cleanup.
-- If a draft says publish_unknown, verify WordPress before trying again to avoid duplicate posts.
-
-If the app does not start:
-
-- Re-run install_windows.bat.
-- Make sure Python is installed and "Add Python to PATH" was enabled.
-- Do not move files out of this folder.
+A sent publication may finish after cancellation. Reconcile unknown WordPress
+results before retrying. Do not share private releases containing accounts/keys.
