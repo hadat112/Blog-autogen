@@ -47,6 +47,9 @@ export const studio = {
   distribution: (id: string, version: number) => client.get<StudioDistribution>(prefix + '/runs/' + id + '/distribution', { params: { draft_version: version } }).then(r => r.data),
   distribute: (id: string, data: { draft_version: number; pipeline_ids: string[]; translation_account_id: string; action: 'translate' | 'translate_publish'; request_id: string }) =>
     client.post<StudioDistribution>(prefix + '/runs/' + id + '/distribution', data).then(r => r.data),
+  cancelDistribution: (id: string, version: number, request_id: string) => client.post(prefix + '/runs/' + id + '/distribution/cancel', { draft_version: version, request_id }),
+  cancelTranslation: (id: string, request_id: string) => client.post(prefix + '/translations/' + id + '/cancel', { request_id }),
+  cancelDelivery: (id: string, request_id: string) => client.post(prefix + '/deliveries/' + id + '/cancel', { request_id }),
   retryTranslation: (id: string, request_id: string) => client.post(prefix + '/translations/' + id + '/retry', { request_id }),
   publishDelivery: (id: string, request_id: string) => client.post(prefix + '/deliveries/' + id + '/publish', { request_id }),
   updateDelivery: (id: string, request_id: string) => client.post(prefix + '/deliveries/' + id + '/update', { request_id }),
@@ -64,13 +67,21 @@ export interface DistributionUsage {
 }
 export interface StudioTranslation {
   id: string; language: string; status: string; error?: string;
-  account_id: string; model: string; content: Partial<StudioDraft>; usage: DistributionUsage;
+  account_id: string; model: string; content: Partial<StudioDraft>; progress: StudioJobProgress; usage: DistributionUsage;
 }
 export interface StudioDelivery {
   id: string; translation_id: string; pipeline_id: string; pipeline_name: string; language: string;
-  status: string; error?: string; auto_publish: boolean; requires_update: boolean; wp_url?: string; wp_post_id?: string; wp_status?: string;
+  status: string; error?: string; progress: StudioJobProgress; auto_publish: boolean; requires_update: boolean; wp_url?: string; wp_post_id?: string; wp_status?: string;
 }
 export interface StudioDistribution {
   run_id: string; draft_version: number; latest_version: number; source_title: string; source_language: string;
   source_hash: string; translations: StudioTranslation[]; deliveries: StudioDelivery[]; translation_usage: DistributionUsage;
+}
+
+
+export interface StudioJobProgress {
+  started_at?: string; finished_at?: string | null; duration_ms?: number;
+  source_words?: number; output_words?: number; completed_source_words?: number; current_step?: string;
+  steps?: { id: string; label: string; status: string; started_at?: string; finished_at?: string | null;
+    duration_ms?: number; input_words?: number; output_words?: number; cached?: boolean }[];
 }

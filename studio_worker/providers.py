@@ -48,7 +48,7 @@ def save_invalid_response(attempt, content, error):
 
 
 class StudioProvider:
-    def __init__(self, db, account_id, run_id, client=None, profile=None):
+    def __init__(self, db, account_id, run_id, client=None, profile=None, cancelled=None):
         self.db = db
         self.account = db.get(Account, account_id)
         if self.account is None or self.account.type != "ai":
@@ -60,6 +60,8 @@ class StudioProvider:
             self.account = SimpleNamespace(id=self.account.id, type='ai', config=config)
         self.client = client or create_ai_client(self.account)
         self.run_id = run_id
+        if cancelled is not None:
+            self.client.cancelled = cancelled
 
     def generate(self, step, messages):
         # Retry malformed short structured output once, preserving a separate attempt record.
@@ -141,9 +143,11 @@ class StudioProvider:
                 attempt.status = "completed"
                 return parsed
             except Exception as error:
-                attempt.status = "failed"
+                attempt.status = "cancelled" if isinstance(error, InterruptedError) else "failed"
                 code = "provider_or_output_error"
-                if isinstance(error, AIEmptyResponseError):
+                if isinstance(error, InterruptedError):
+                    code = "cancelled"
+                elif isinstance(error, AIEmptyResponseError):
                     attempt.usage = error.usage or None
                     code = "output_truncated" if error.finish_reason in {"length", "max_tokens"} else "empty_model_response"
                 elif isinstance(error, requests.HTTPError) and error.response is not None:

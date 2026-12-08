@@ -263,6 +263,7 @@ class StudioTranslation(Base):
     content = Column(JSON, nullable=False, default=dict)
     artifacts = Column(JSON, nullable=False, default=dict)
     error = Column(Text)
+    progress = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -281,6 +282,7 @@ class StudioDelivery(Base):
     status = Column(String, nullable=False, default='waiting_translation', index=True)
     draft_id = Column(String, ForeignKey('content_drafts.id'))
     error = Column(Text)
+    progress = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     __table_args__ = (Index('ux_studio_delivery_source_pipeline', 'source_revision_id', 'pipeline_id', unique=True),)

@@ -61,6 +61,8 @@ class DistributionStore:
         for destination in snapshots:
             row = existing.get(destination['id'])
             if row:
+                if row.status == 'cancelling':
+                    raise Conflict('Wait for cancellation to finish before starting this destination again')
                 translation = self.db.get(StudioTranslation, row.translation_id)
                 if translation.account_id != account_id or translation.profile != profile:
                     raise Conflict('A selected destination already uses another translation profile. Reuse its original AI account.')
@@ -78,6 +80,10 @@ class DistributionStore:
                         profile=profile, identity=identity)
                     self.db.add(translation)
                     self.db.flush()
+                if translation.status == 'cancelling':
+                    raise Conflict('Wait for the current translation request to stop before resuming')
+                if translation.status == 'cancelled':
+                    translation.status, translation.error = 'queued', None
                 delivery = existing.get(destination['id'])
                 if delivery is None:
                     previous_delivery = self.db.scalar(select(StudioDelivery).where(
@@ -90,6 +96,11 @@ class DistributionStore:
                         publish_mode='update' if previous_delivery else 'create',
                         auto_publish=action == 'translate_publish' and previous_delivery is None)
                     self.db.add(delivery)
+                elif delivery.status == 'cancelled':
+                    delivery.status, delivery.error = 'waiting_translation', None
+                    delivery.auto_publish = action == 'translate_publish' and not delivery.previous_delivery_id
+                    if translation.status == 'cancelled':
+                        translation.status, translation.error = 'queued', None
                 elif action == 'translate_publish' and not delivery.previous_delivery_id:
                     delivery.auto_publish = True
                     # Failed/unknown external work still needs an explicit per-destination retry.
@@ -122,14 +133,14 @@ class DistributionStore:
                 'unknown_calls': sum(a.usage is None for a in calls)}
         translated = [{'id': row.id, 'language': row.language, 'status': row.status, 'error': row.error,
                        'account_id': row.account_id, 'model': row.profile.get('model'),
-                       'content': row.content, 'usage': usage_by_id[row.id]} for row in translations]
+                       'content': row.content, 'progress': row.progress or {'source_words': len(source.content['story'].split()), 'output_words': len((row.content or {}).get('story', '').split())}, 'usage': usage_by_id[row.id]} for row in translations]
         destinations = []
         for row in deliveries:
             draft = self.db.get(ContentDraft, row.draft_id) if row.draft_id else None
             destinations.append({'id': row.id, 'translation_id': row.translation_id,
                 'pipeline_id': row.pipeline_id, 'pipeline_name': row.destination['name'],
                 'language': row.destination['language'], 'status': row.status, 'error': row.error,
-                'auto_publish': row.auto_publish, 'requires_update': bool(row.previous_delivery_id and not row.auto_publish), 'wp_url': draft.wp_url if draft else None,
+                'progress': row.progress or {'source_words': len(source.content['story'].split()), 'output_words': len(draft.content.split()) if draft and draft.wp_post_id else 0}, 'auto_publish': row.auto_publish, 'requires_update': bool(row.previous_delivery_id and not row.auto_publish), 'wp_url': draft.wp_url if draft else None,
                 'wp_post_id': draft.wp_post_id if draft else None, 'wp_status': draft.wp_status if draft else None})
         return {'run_id': run_id, 'draft_version': version, 'latest_version': run.draft_version,
                 'source_title': source.content['title'], 'source_language': run.payload['language'],
@@ -143,7 +154,7 @@ class DistributionStore:
             raise LookupError('Translation not found')
         self._action(row.run_id, 'translation-retry:' + request_id, {'translation_id': row.id}, lambda:
             self.db.execute(update(StudioTranslation).where(StudioTranslation.id == row.id,
-                StudioTranslation.status.in_(['failed', 'needs_review'])).values(status='queued', error=None)))
+                StudioTranslation.status.in_(['failed', 'needs_review', 'cancelled'])).values(status='queued', error=None)))
         return {'id': row.id}
 
     def _assert_latest_delivery(self, row):
@@ -163,14 +174,29 @@ class DistributionStore:
         self._assert_latest_delivery(row)
         if row.previous_delivery_id and not row.auto_publish:
             raise Conflict('An earlier destination version exists. Use Update previous version explicitly.')
+        if row.status == 'cancelling':
+            raise Conflict('Wait for the current publication request to stop before resuming')
         if row.status == 'superseded':
             raise Conflict('A newer source version replaced this destination')
         if row.status == 'unknown':
             raise Conflict('Check WordPress and reconcile its receipt before retrying an uncertain result')
+        expected_status = row.status
         def change():
+            claimed = self.db.execute(update(StudioDelivery).where(StudioDelivery.id == row.id,
+                StudioDelivery.status == expected_status).values(auto_publish=True)).rowcount
+            if claimed != 1:
+                raise Conflict('Destination status changed. Reload before resuming.')
+            self.db.refresh(row)
+            translation = self.db.get(StudioTranslation, row.translation_id)
+            if translation.status == 'cancelling':
+                raise Conflict('Wait for the current translation request to stop before resuming')
+            if translation.status == 'cancelled':
+                translation.status, translation.error = 'queued', None
             row.auto_publish = True
-            if row.status == 'failed':
-                row.status, row.error = 'ready', None
+            if row.status in {'failed', 'cancelled'}:
+                translation = self.db.get(StudioTranslation, row.translation_id)
+                row.status = 'ready' if translation.status == 'ready' else 'waiting_translation'
+                row.error = None
         self._action(row.run_id, 'delivery-publish:' + request_id, {'delivery_id': row.id}, change)
         return {'id': row.id}
 
@@ -181,7 +207,7 @@ class DistributionStore:
         def change():
             claimed = self.db.execute(update(StudioDelivery).where(
                 StudioDelivery.id == row.id,
-                StudioDelivery.status.in_(['waiting_translation', 'update_required', 'ready', 'failed'])
+                StudioDelivery.status.in_(['waiting_translation', 'update_required', 'ready', 'failed', 'cancelled'])
             ).values(auto_publish=True)).rowcount
             if claimed != 1:
                 raise Conflict('Destination is already being processed or its result needs reconciliation')
@@ -191,7 +217,7 @@ class DistributionStore:
                 StudioDelivery.run_id == row.run_id, StudioDelivery.pipeline_id == row.pipeline_id,
                 StudioRevision.version < source.version).order_by(StudioRevision.version.desc())
                 .execution_options(populate_existing=True)).all()
-            if any(item.status in {'publishing', 'unknown'} for item in previous):
+            if any(item.status in {'publishing', 'cancelling', 'unknown'} for item in previous):
                 raise Conflict('Resolve the earlier publication result before replacing it')
             published = next((item for item in previous if item.status in {'published', 'wordpress_created'}), None)
             if published:
@@ -201,9 +227,13 @@ class DistributionStore:
             else:
                 row.publish_mode = 'create'
             for item in previous:
-                if item.status in {'waiting_translation', 'update_required', 'ready', 'failed'}:
+                if item.status in {'waiting_translation', 'update_required', 'ready', 'failed', 'cancelled'}:
                     item.status, item.auto_publish = 'superseded', False
             translation = self.db.get(StudioTranslation, row.translation_id)
+            if translation.status == 'cancelling':
+                raise Conflict('Wait for the current translation request to stop before resuming')
+            if translation.status == 'cancelled':
+                translation.status, translation.error = 'queued', None
             row.status = 'ready' if translation.status == 'ready' else 'waiting_translation'
             row.auto_publish, row.error = True, None
         self._action(row.run_id, 'delivery-update:' + request_id, {'delivery_id': row.id}, change)

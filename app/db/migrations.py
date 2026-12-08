@@ -25,6 +25,7 @@ MIGRATIONS = (
     (12, "add durable article workflow recovery"),
     (13, "add Story Studio workflow tables"),
     (14, "add Studio translation and distribution records"),
+    (15, "add distribution progress timelines"),
 )
 
 
@@ -233,6 +234,11 @@ def _migration_14(connection):
         model.__table__.create(bind=connection, checkfirst=True)
 
 
+def _migration_15(connection):
+    for table in ('studio_translations', 'studio_deliveries'):
+        _add_column(connection, table, "progress JSON NOT NULL DEFAULT '{}'")
+
+
 MIGRATION_FUNCTIONS = {
     1: _migration_1,
     2: _migration_2,
@@ -248,6 +254,7 @@ MIGRATION_FUNCTIONS = {
     12: _migration_12,
     13: _migration_13,
     14: _migration_14,
+    15: _migration_15,
 }
 
 

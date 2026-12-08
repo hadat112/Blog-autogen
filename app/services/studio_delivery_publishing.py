@@ -10,6 +10,7 @@ from app.services.story_studio_publishing import StudioWordPressGateway, site_ur
 from app.services.story_studio_store import Conflict, StudioStore
 from app.services.wordpress_publishing_service import WordPressPublishingService, plain_text_to_html
 from app.services.error_sanitizer import sanitize_error
+from app.services import studio_job_progress as progress
 
 
 def finish(db, row, draft):
@@ -23,6 +24,8 @@ def finish(db, row, draft):
              'source_revision_id': row.source_revision_id, 'destination': row.destination,
              'wp_post_id': draft.wp_post_id, 'wp_url': draft.wp_url})
     db.commit()
+    if not (row.progress or {}).get('finished_at'):
+        progress.finish_job(db, row, 'done', progress.words(draft.content))
 
 
 def pinned_gateway(db, row):
@@ -34,7 +37,8 @@ def pinned_gateway(db, row):
     return StudioWordPressGateway({**account.config, 'url': row.destination['site_url']})
 
 
-def update_post(db, row, draft):
+def update_post(db, row, draft, guard):
+    guard()
     previous = db.get(StudioDelivery, row.previous_delivery_id)
     old = db.get(ContentDraft, previous.draft_id) if previous and previous.draft_id else None
     if not old or not old.wp_post_id or previous.status not in {'published', 'wordpress_created'}:
@@ -56,8 +60,10 @@ def update_post(db, row, draft):
         payload = {'title': draft.title, 'content': plain_text_to_html(draft.content), 'status': 'publish'}
         if draft.category_id:
             payload['categories'] = [int(draft.category_id)]
+        guard()
         draft.state = 'publishing'
         db.commit()
+        guard()
         import requests
         try:
             response = gateway.session.post(f'{gateway.url}/wp-json/wp/v2/posts/{int(old.wp_post_id)}',
@@ -80,6 +86,8 @@ def update_post(db, row, draft):
 
 
 def publish(db, row):
+    progress.ensure_active(db, row, 'publishing')
+    progress.start_step(db, row, 'prepare', 'Prepare publication copy')
     translation = db.get(StudioTranslation, row.translation_id)
     if not translation or translation.status != 'ready':
         raise Conflict('The translation is not ready')
@@ -88,6 +96,8 @@ def publish(db, row):
     draft_id = str(uuid5(NAMESPACE_URL, 'studio-delivery:' + row.id))
     draft = db.get(ContentDraft, draft_id)
     if draft and draft.wp_post_id:
+        progress.finish_step(db, row, 'prepare', progress.words(draft.content), cached=True)
+        progress.plan_steps(db, row, [('prepare', 'Use confirmed publication receipt')])
         finish(db, row, draft)
         return
     if draft and draft.state in {'publishing', 'publish_unknown'}:
@@ -110,14 +120,29 @@ def publish(db, row):
         if any(getattr(draft, field) != value for field, value in expected.items()):
             raise Conflict('The publication copy differs from the pinned translation')
     row.draft_id = draft.id
+    progress.ensure_active(db, row, 'publishing')
     StudioStore(db)._audit(row.run_id, 'delivery-attempt:' + str(uuid4()), 'delivery_started',
                           {'delivery_id': row.id, 'draft_id': draft.id})
     db.commit()
+    progress.finish_step(db, row, 'prepare', progress.words(draft.content))
+    progress.start_step(db, row, 'wordpress', 'Update WordPress post' if row.publish_mode == 'update' else 'Publish to WordPress', progress.words(draft.content))
+    def guard():
+        try:
+            progress.ensure_active(db, row, 'publishing')
+        except InterruptedError:
+            # This guard is called only before a write, never after a sent write.
+            if draft.state == 'publishing' and not draft.wp_post_id:
+                draft.state = 'ready_for_review'
+                db.commit()
+            raise
+    guard()
     if row.publish_mode == 'update':
-        update_post(db, row, draft)
+        update_post(db, row, draft, guard)
     else:
-        WordPressPublishingService(db, gateway_factory=lambda config: gateway).publish(draft.id, confirmed=True)
+        WordPressPublishingService(db, gateway_factory=lambda config: gateway).publish(draft.id, confirmed=True, guard=guard)
     db.refresh(draft)
+    progress.finish_step(db, row, 'wordpress', progress.words(draft.content))
+    progress.start_step(db, row, 'receipt', 'Save publication receipt')
     finish(db, row, draft)
 
 
@@ -143,7 +168,14 @@ def delivery_tick(db):
         span.set_attribute('studio.run_id', row.run_id)
         span.set_attribute('studio.delivery_id', row.id)
         try:
+            translation = db.get(StudioTranslation, row.translation_id)
+            progress.start_job(db, row, progress.words((translation.content or {}).get('story')))
+            progress.plan_steps(db, row, [('prepare', 'Prepare publication copy'),
+                ('wordpress', 'Send to WordPress'), ('receipt', 'Save publication receipt')])
             publish(db, row)
+            db.refresh(row)
+            if row.status == 'unknown':
+                progress.finish_job(db, row, 'failed')
         except Exception as error:
             db.rollback()
             db.refresh(row)
@@ -152,31 +184,52 @@ def delivery_tick(db):
                 finish(db, row, draft)
                 return True
             uncertain = isinstance(error, AmbiguousWordPressResult) or bool(draft and draft.state in {'publishing', 'publish_unknown'})
-            row.status = 'unknown' if uncertain else 'failed'
-            row.error = 'Result uncertain. Check WordPress and reconcile its post ID before retrying.' if uncertain else sanitize_error(str(error))[:450]
+            cancelled = isinstance(error, InterruptedError) or row.status in {'cancelling', 'cancelled'}
+            status = 'unknown' if uncertain else 'cancelled' if cancelled else 'failed'
+            message = 'Result uncertain. Check WordPress and reconcile its post ID before retrying.' if uncertain else None if cancelled else sanitize_error(str(error))[:450]
+            db.execute(update(StudioDelivery).where(StudioDelivery.id == row.id,
+                StudioDelivery.status.in_(['publishing', 'cancelling'])).values(
+                status=status if uncertain else case((StudioDelivery.status == 'cancelling', 'cancelled'), else_=status),
+                error=message if uncertain else case((StudioDelivery.status == 'cancelling', None), else_=message)))
+            db.refresh(row)
             if draft and uncertain:
                 draft.state = 'publish_unknown'
             StudioStore(db)._audit(row.run_id, 'delivery-failure:' + str(uuid4()), 'delivery_failed',
                 {'delivery_id': row.id, 'status': row.status, 'error': row.error})
-            span.set_status(Status(StatusCode.ERROR, row.status))
+            if row.status != 'cancelled':
+                span.set_status(Status(StatusCode.ERROR, row.status))
             db.commit()
+            progress.finish_job(db, row, 'cancelled' if row.status == 'cancelled' else 'failed')
     return True
 
 
 def recover_distribution(db):
+    interrupted = db.scalars(select(StudioTranslation).where(StudioTranslation.status.in_(['translating', 'cancelling']))).all()
+    db.execute(update(StudioTranslation).where(StudioTranslation.status == 'cancelling').values(status='cancelled', error=None))
     db.execute(update(StudioTranslation).where(StudioTranslation.status == 'translating').values(
         status='failed', error='Worker stopped during translation. Retry this language to resume saved chunks.'))
-    for row in db.scalars(select(StudioDelivery).where(StudioDelivery.status == 'publishing')).all():
+    for row in db.scalars(select(StudioDelivery).where(StudioDelivery.status.in_(['publishing', 'cancelling']))).all():
         draft = db.get(ContentDraft, row.draft_id) if row.draft_id else None
         if draft and draft.wp_post_id:
             finish(db, row, draft)
         else:
             uncertain = bool(draft and draft.state in {'publishing', 'publish_unknown'})
-            row.status = 'unknown' if uncertain else 'failed'
-            row.error = 'Publishing was interrupted. Check WordPress before retrying.'
+            row.status = 'unknown' if uncertain else 'cancelled' if row.status == 'cancelling' else 'failed'
+            row.error = None if row.status == 'cancelled' else 'Publishing was interrupted. Check WordPress before retrying.'
             if draft and uncertain:
                 draft.state = 'publish_unknown'
+            db.commit()
+            if (row.progress or {}).get('started_at') and not (row.progress or {}).get('finished_at'):
+                progress.finish_job(db, row, 'cancelled' if row.status == 'cancelled' else 'failed')
     db.commit()
+    for row in interrupted:
+        db.refresh(row)
+        if (row.progress or {}).get('started_at') and not (row.progress or {}).get('finished_at'):
+            progress.finish_job(db, row, 'cancelled' if row.status == 'cancelled' else 'failed')
+    # A crash can also occur just after saving ready content but before closing its timer.
+    for row in db.scalars(select(StudioTranslation).where(StudioTranslation.status == 'ready')).all():
+        if (row.progress or {}).get('started_at') and not (row.progress or {}).get('finished_at'):
+            progress.finish_job(db, row, 'done', progress.words((row.content or {}).get('story')))
 
 
 def reconcile(db, delivery_id, post_id, request_id):

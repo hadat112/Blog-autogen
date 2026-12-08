@@ -8,13 +8,14 @@ import { Select } from '../../components/ui/Select';
 import { Input } from '../../components/ui/Input';
 import { CopyButton } from '../../components/ui/CopyButton';
 import { StudioDialog } from './StudioDialog';
+import { JobProgress } from './JobProgress';
 
 function languageKey(language: string) {
   const key = language.trim().toLowerCase();
   return ({ bulgaria: 'bulgarian', hungary: 'hungarian', 'english (us)': 'english', en: 'english', ro: 'romanian' } as Record<string, string>)[key] || key;
 }
 const label = (value: string) => ({ waiting_translation: 'Waiting for translation', ready: 'Ready',
-  translating: 'Translating…', queued: 'Queued', needs_review: 'Needs review', publishing: 'Publishing…',
+  translating: 'Translating…', queued: 'Queued', cancelling: 'Cancelling…', cancelled: 'Cancelled', needs_review: 'Needs review', publishing: 'Publishing…',
   update_required: 'Earlier version exists · update explicitly', superseded: 'Replaced by a newer version', published: 'Published', wordpress_created: 'Post created', unknown: 'Check WordPress', failed: 'Failed' } as Record<string, string>)[value] || value;
 
 export function DistributionView({ runId, version, defaultAccountId, onBack }: {
@@ -42,8 +43,11 @@ export function DistributionView({ runId, version, defaultAccountId, onBack }: {
   const languages = new Set(chosen.map(p => languageKey(p.language)));
   const preview = data?.translations.find(item => item.id === previewId);
   const stale = !!data && data.latest_version !== version;
-  const running = data?.translations.some(t => ['queued', 'translating'].includes(t.status))
-    || data?.deliveries.some(d => d.status === 'publishing' || (d.auto_publish && ['ready', 'waiting_translation'].includes(d.status)));
+  const running = data?.translations.some(t => ['queued', 'translating', 'cancelling'].includes(t.status))
+    || data?.deliveries.some(d => ['publishing', 'cancelling'].includes(d.status) || (d.auto_publish && ['ready', 'waiting_translation'].includes(d.status)));
+
+  const canCancel = data?.translations.some(t => ['queued', 'translating'].includes(t.status))
+    || data?.deliveries.some(d => ['waiting_translation', 'ready', 'update_required', 'publishing'].includes(d.status));
 
   async function perform(key: string, action: (requestId: string) => Promise<unknown>) {
     if (busy.current) return;
@@ -118,20 +122,23 @@ export function DistributionView({ runId, version, defaultAccountId, onBack }: {
             <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-medium capitalize">{item.language}</h3><span role="status" className="text-xs text-content-secondary">{label(item.status)}</span></div>
             <p className="text-xs text-content-tertiary">{item.model} · {tokenUsage(item)}</p>
             {item.error && <p className="text-xs text-status-danger">{item.error}</p>}
-            <div className="flex gap-2">{item.status === 'ready' && <Button size="sm" variant="outline" onClick={() => { setPreviewId(item.id); setPreviewPart('part_1'); }}>Preview & copy</Button>}
-              {['failed', 'needs_review'].includes(item.status) && <Button size="sm" variant="outline" disabled={pending} onClick={() => void perform('retry:' + item.id, requestId => studio.retryTranslation(item.id, requestId))}>Retry this language</Button>}</div>
+            <JobProgress progress={item.progress} status={item.status} />
+            <div className="flex flex-wrap gap-2">{['queued', 'translating'].includes(item.status) && <Button size="sm" variant="outline" disabled={pending} onClick={() => void perform('cancel-translation:' + item.id, requestId => studio.cancelTranslation(item.id, requestId))}>Cancel</Button>}{item.status === 'ready' && <Button size="sm" variant="outline" onClick={() => { setPreviewId(item.id); setPreviewPart('part_1'); }}>Preview & copy</Button>}
+              {['failed', 'needs_review', 'cancelled'].includes(item.status) && <Button size="sm" variant="outline" disabled={pending} onClick={() => void perform('retry:' + item.id, requestId => studio.retryTranslation(item.id, requestId))}>{item.status === 'cancelled' ? 'Resume translation' : 'Retry this language'}</Button>}</div>
           </div>)}</div>
         </section>}
         {!!data?.deliveries.length && <section className="space-y-3" aria-label="Destination status"><h2 className="text-sm font-semibold">Publication by destination</h2>
           {data.deliveries.map(item => <div key={item.id} className="space-y-2 rounded-xl border border-border-default p-4">
             <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="text-sm font-medium">{item.pipeline_name}</h3><p className="mt-1 text-xs text-content-secondary">{item.language} · {label(item.status)}{item.auto_publish && ['ready', 'waiting_translation'].includes(item.status) ? ' · auto publish requested' : ''}</p></div>
-              {item.wp_url ? <a className="inline-flex items-center gap-1 text-sm text-accent underline" href={item.wp_url} target="_blank" rel="noreferrer">Open post<ExternalLink size={13} /></a>
-                : item.requires_update && ['update_required', 'ready', 'failed', 'waiting_translation'].includes(item.status)
+              {item.wp_url ? <div className="flex shrink-0 items-center gap-3"><a className="inline-flex items-center gap-1 text-sm text-accent underline" href={item.wp_url} target="_blank" rel="noreferrer">Open post<ExternalLink size={13} /></a><CopyButton label="Copy link" value={item.wp_url} /></div>
+                : item.requires_update && ['update_required', 'ready', 'failed', 'waiting_translation', 'cancelled'].includes(item.status)
                   ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void perform('update:' + item.id, requestId => studio.updateDelivery(item.id, requestId))}>Update previous version</Button>
-                  : ['ready', 'failed', 'waiting_translation'].includes(item.status) && <Button size="sm" variant="outline" disabled={pending || item.auto_publish && item.status !== 'failed'}
-                  onClick={() => void perform('publish:' + item.id, requestId => studio.publishDelivery(item.id, requestId))}>{item.status === 'failed' ? 'Retry publish' : item.auto_publish ? 'Publish queued' : 'Publish'}</Button>}
+                  : ['ready', 'failed', 'waiting_translation', 'cancelled'].includes(item.status) && <Button size="sm" variant="outline" disabled={pending || item.auto_publish && item.status !== 'failed'}
+                  onClick={() => void perform('publish:' + item.id, requestId => studio.publishDelivery(item.id, requestId))}>{item.status === 'cancelled' ? 'Resume publish' : item.status === 'failed' ? 'Retry publish' : item.auto_publish ? 'Publish queued' : 'Publish'}</Button>}
             </div>
             {item.error && <p className="text-xs text-status-danger">{item.error}</p>}
+            <JobProgress progress={item.progress} status={item.status} />
+            {['waiting_translation', 'ready', 'update_required', 'publishing'].includes(item.status) && <Button size="sm" variant="outline" disabled={pending} onClick={() => void perform('cancel-delivery:' + item.id, requestId => studio.cancelDelivery(item.id, requestId))}>Cancel publication</Button>}
             {item.status === 'unknown' && <div className="flex max-w-md gap-2"><Input aria-label={`WordPress post ID for ${item.pipeline_name}`} type="number" min={1} placeholder="Existing WordPress post ID" value={postIds[item.id] || ''}
               onChange={event => { const value = event.currentTarget.value; setPostIds(old => ({ ...old, [item.id]: value })); }} />
               <Button size="sm" variant="outline" disabled={pending || !Number.isInteger(Number(postIds[item.id])) || Number(postIds[item.id]) < 1}
@@ -145,7 +152,7 @@ export function DistributionView({ runId, version, defaultAccountId, onBack }: {
       {error && <p role="alert" className="rounded-lg bg-status-danger/10 p-3 text-sm text-status-danger">{error}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p role="status" className="text-xs text-content-secondary">{running ? 'Jobs continue in the background. You can leave this page.' : 'Translations include the full story, hook and both parts.'}</p>
-        <div className="flex gap-2"><Button variant="outline" disabled={pending || stale || !chosen.length || !activeAccount || !data} onClick={() => void submit('translate')}><Languages size={15} className="mr-2" />Translate only</Button>
+        <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={pending || !canCancel} title="Cancel running and queued jobs for this source version" onClick={() => void perform('cancel-all:' + version, requestId => studio.cancelDistribution(runId, version, requestId))}>Cancel all</Button><Button variant="outline" disabled={pending || stale || !chosen.length || !activeAccount || !data} onClick={() => void submit('translate')}><Languages size={15} className="mr-2" />Translate only</Button>
           <Button disabled={pending || stale || !chosen.length || !activeAccount || !data} onClick={() => void submit('translate_publish')}>
             {pending ? <LoaderCircle size={15} className="mr-2 animate-spin" /> : <Send size={15} className="mr-2" />}Translate & Publish</Button></div>
       </div>

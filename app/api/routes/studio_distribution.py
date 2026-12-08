@@ -66,3 +66,25 @@ def reconcile(delivery_id: str, body: Receipt, db: Session = Depends(get_db)):
 @router.post('/deliveries/{delivery_id}/update', status_code=202)
 def update_previous(delivery_id: str, body: Request, db: Session = Depends(get_db)):
     return perform(lambda: DistributionStore(db).update_delivery(delivery_id, body.request_id))
+
+
+class CancelDistribution(Request):
+    draft_version: int = Field(gt=0)
+
+
+@router.post('/runs/{run_id}/distribution/cancel')
+def cancel_distribution(run_id: str, body: CancelDistribution, db: Session = Depends(get_db)):
+    from app.services.studio_cancellation import cancel
+    return perform(lambda: cancel(db, run_id=run_id, version=body.draft_version, request_id=body.request_id))
+
+
+@router.post('/translations/{translation_id}/cancel')
+def cancel_translation(translation_id: str, body: Request, db: Session = Depends(get_db)):
+    from app.services.studio_cancellation import cancel
+    return perform(lambda: cancel(db, translation_id=translation_id, request_id=body.request_id))
+
+
+@router.post('/deliveries/{delivery_id}/cancel')
+def cancel_delivery(delivery_id: str, body: Request, db: Session = Depends(get_db)):
+    from app.services.studio_cancellation import cancel
+    return perform(lambda: cancel(db, delivery_id=delivery_id, request_id=body.request_id))
