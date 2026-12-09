@@ -1,15 +1,17 @@
 STORY AUTOGEN - WINDOWS RELEASE
 
 1. Extract the complete ZIP into a NEW folder.
-2. Install Python 3.11.x. Windows users: enable Add Python to PATH.
-3. Run install_windows.bat; on macOS right-click and choose Open.
+2. Double-click install_windows.bat. It reuses Python 3.11 when present.
+3. If Python 3.11 is missing, it automatically downloads a user-local runtime
+   through Astral uv, then continues installation. No manual Python/PATH setup
+   is required; other installed Python versions are preserved.
 4. Wait for Install complete. No Node.js, pnpm or uv is needed on this machine.
 5. Run run.bat. Keep the terminal open. Ctrl+C stops API and Studio worker.
 6. Open http://127.0.0.1:8000 if the browser does not open automatically.
 
 Installation uses locked requirements-release.txt and checks backend, LangGraph,
 SQLite checkpointer, NumPy and telemetry. Internet/PyPI access is required on
-first install. If installation fails, read the error and run it again. Do not
+first install, including GitHub/Astral access when downloading Python. If installation fails, read the error and run it again. Do not
 copy .venv between machines; recreate it with the installer.
 
 Data: var/story_autogen.db contains accounts, sources, Studio stories, vectors,

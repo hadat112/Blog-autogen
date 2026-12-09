@@ -96,7 +96,7 @@ def main() -> int:
                 shutil.copy2(ROOT / 'packaging' / filename, folder / filename)
             shutil.copy2(requirements, folder / requirements.name)
             platform_dir = ROOT / 'packaging' / target
-            files = ('README_MAC.txt', 'install_mac.command', 'run_mac.command') if target == 'mac' else ('README_WINDOWS.txt', 'install_windows.bat', 'run.bat')
+            files = ('README_MAC.txt', 'install_mac.command', 'run_mac.command') if target == 'mac' else ('README_WINDOWS.txt', 'install_windows.bat', 'run.bat', 'bootstrap_python.ps1')
             for filename in files:
                 destination = folder / filename
                 shutil.copy2(platform_dir / filename, destination)

@@ -30,12 +30,23 @@ if not defined PYTHON (
   python -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))" >nul 2>&1
   if not errorlevel 1 set "PYTHON=python"
 )
-if not defined PYTHON (
-  echo Install Python 3.11.x and enable Add Python to PATH.
-  goto :fail
-)
+if not defined PYTHON goto :bootstrap_python
 %PYTHON% -m venv .venv
 if errorlevel 1 goto :fail
+
+goto :install
+
+:bootstrap_python
+set "PYTHON_BOOTSTRAP=bootstrap_python.ps1"
+if not exist "%PYTHON_BOOTSTRAP%" set "PYTHON_BOOTSTRAP=packaging\windows\bootstrap_python.ps1"
+if not exist "%PYTHON_BOOTSTRAP%" (
+  echo Python setup script is missing. Extract the complete release again.
+  goto :fail
+)
+echo Python 3.11 is missing. Installing it automatically for this Windows user...
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PYTHON_BOOTSTRAP%" -ProjectRoot "%CD%"
+if errorlevel 1 goto :fail
+if not exist ".venv\Scripts\python.exe" goto :fail
 
 :install
 .venv\Scripts\python.exe -m pip install --upgrade pip setuptools wheel

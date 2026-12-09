@@ -1,6 +1,6 @@
 # Release packaging
 
-End users need Python 3.11 and Internet for first install. They do not need Node, pnpm or uv.
+End users need Internet for first install. Windows installer automatically supplies missing Python 3.11; macOS users install Python 3.11 first. They do not need Node, pnpm or uv.
 
 ## Build machine
 
@@ -31,7 +31,7 @@ The incoming DB owns the business records; missing supporting accounts/pipelines
 
 ## Install and run
 
-Windows: install Python 3.11 with PATH enabled, double-click install_windows.bat, then run.bat. Mac: install Python 3.11, right-click install_mac.command > Open, then run_mac.command. Keep the terminal open. Ctrl+C stops the app and worker.
+Windows: double-click install_windows.bat, then run.bat. Missing Python 3.11 is installed via a pinned Astral uv binary with architecture-specific archive/executable checksum verification into the Windows user profile without changing system Python/PATH; existing Python 3.11 is reused. GitHub/Astral download access is required for bootstrap. Mac: install Python 3.11, right-click install_mac.command > Open, then run_mac.command. Keep the terminal open. Ctrl+C stops the app and worker.
 
 Installer uses requirements-release.txt, installs the local package without re-resolving runtime dependencies, and verifies the full Studio stack. Run scripts locate the project correctly from either a source checkout or release root. Launcher owns port reservation and SIGINT/SIGTERM cleanup; the browser opens after API and worker readiness. A missing/dead worker stops the API with an error rather than leaving a nonfunctional page. Versioned SQLite DBs are backed up before pending migrations.
 

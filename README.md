@@ -170,15 +170,15 @@ StoryAutogen-Windows-v<MAJOR.MINOR.PATCH>.zip
 They should:
 
 1. Extract the zip.
-2. Double-click `install_windows.bat` once.
+2. Double-click `install_windows.bat` once. It automatically installs a user-local Python 3.11 runtime if missing.
 3. Double-click `run.bat` whenever they want to use the tool.
 4. Keep the black terminal window open.
 5. Use the dashboard at `http://127.0.0.1:8000`.
 
 Requirements on the user's Windows machine:
 
-- Windows 10 or Windows 11.
-- Python 3.11.x.
+- Windows 10 or Windows 11 with PowerShell 5.1.
+- Python 3.11 is installed automatically if missing.
 - Browser.
 - Internet connection for first install.
 
@@ -330,7 +330,7 @@ http://127.0.0.1:8000
 
 ### 4. Windows Cannot Find Python
 - **Cause:** Python is missing or was installed without PATH.
-- **Fix:** Install Python 3.11.x and tick **Add Python to PATH**.
+- **Fix:** Run the latest `install_windows.bat`; it automatically installs missing Python 3.11. If downloads are blocked, install Python 3.11 manually with **Add Python to PATH**, then rerun the installer.
 
 ### 5. macOS Blocks `.command` Files
 - **Cause:** Gatekeeper blocks downloaded command files.

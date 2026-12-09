@@ -3,7 +3,8 @@ STORY AUTOGEN - MOVING TO A NEW MACHINE
 1. Stop active jobs and exit the old app with Ctrl+C. Wait for both API and
    Studio worker to stop before copying SQLite databases.
 2. Extract the release for the new operating system into a NEW folder.
-3. Install Python 3.11.x. Windows: enable Add Python to PATH.
+3. Windows: install_windows.bat automatically installs missing Python 3.11.
+   macOS: install Python 3.11.x first.
 4. Copy the complete var/ folder and config.yaml from the old running release
    beside run.bat or run_mac.command in the new folder. Do not copy .venv.
    If this is your private prepared release with data already included, skip
