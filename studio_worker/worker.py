@@ -68,7 +68,10 @@ def tick():
                     db.rollback()
                     index = db.get(StudioIndex, index.id)
                     index.status = "failed"
-                    index.error = "Index build failed. Check account, embedding model and source availability."
+                    index.error = "Could not prepare the library. Check the embedding account/model, then continue; completed batches are retained."
+                    from studio_worker.index_vectors import now as index_now
+                    progress = index.settings.get("embedding_progress", {})
+                    index.settings = {**index.settings, "embedding_progress": {**progress, "phase": "failed", "finished_at": index_now()}}
                     StudioStore(db)._audit(index.id, "index-failure:" + str(uuid.uuid4()),
                                            "index_failed", {"index_version": index.id})
                     db.commit()
@@ -141,7 +144,7 @@ def recover_interrupted(db):
         status="failed", error="Worker stopped during generation. Retry to resume saved steps."
     ))
     db.execute(update(StudioIndex).where(StudioIndex.status == "running").values(
-        status="failed", error="Worker stopped during indexing. Start a new build."
+        status="failed", error="Worker stopped during preparation. Continue to reuse completed batches."
     ))
     db.commit()
 

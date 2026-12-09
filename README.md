@@ -401,7 +401,7 @@ Each AI account can optionally override **Maximum source characters per request*
 
 ## Story Studio
 
-Use **Story Studio** in the sidebar to configure an AI account and multilingual embedding model, build the narrative library, then create and review stories. The application launcher and development scripts start the durable worker. Python 3.11.x is used throughout the project.
+Use **Story Studio** in the sidebar. **Prepare story library** chooses the work automatically: build once, continue a matching failed operation using completed embedding batches, update only vectors when the embedding account/model/endpoint changes, or do nothing when the current library is ready. Set accounts and the embedding model once under **Advanced**; selecting Stali defaults to `req/text-embedding-3-small`. Changing the writing account does not rebuild the library. Full analysis and synthesis of all stored stories is an explicit Advanced action; updating vectors preserves the current indexed story coverage. The old active library remains available until the new vectors are validated and activated together. The application launcher and development scripts start the durable worker. Python 3.11.x is used throughout the project.
 
 New stories start in **English**, with a default target of 3,000 words. Enter an idea in any language; no pipeline is needed at this stage. **Writing options** changes the next story's length, and **AI settings** controls the writing account and library. The reader scrolls independently of the fixed chat composer and **Finalize & translate** action.
 

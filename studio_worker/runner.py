@@ -43,9 +43,9 @@ def run_story(db, run_id):
     settings_row = db.get(AppSetting, "studio_settings")
     current_settings = settings_row.value if settings_row else {}
     writing_account_id = current_settings.get("account_id") or index.settings["account_id"]
-    embedding_account_id = index.settings.get("embedding_account_id") or index.settings["account_id"]
     provider = StudioProvider(db, writing_account_id, run.id)
-    embedding_provider = provider if writing_account_id == embedding_account_id else StudioProvider(db, embedding_account_id, run.id)
+    from studio_worker.index_vectors import vector_provider
+    embedding_provider = vector_provider(db, index, run.id)
     model = index.settings["embedding_model"]
     hook_only = run.payload.get("workflow") == "english_master_v1"
     revision = run.draft_version

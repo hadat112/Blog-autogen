@@ -22,19 +22,28 @@ export interface StudioRun {
   attempts?: { id: string; step: string; model: string; usage: Record<string, number> | null; duration_ms: number }[];
   audit?: { event: string; data: unknown; actor: string; created_at: string }[];
 }
+export interface StudioIndexJob {
+  id: string; status: string; error?: string; mode: 'reembed' | 'rebuild';
+  source_index_version?: string; embedding_model?: string; embedding_account_id?: string;
+  coverage?: { techniques?: number; sources?: number };
+  progress?: { phase?: string; completed_vectors?: number; total_vectors?: number; dimension?: number; started_at?: string; finished_at?: string };
+  usage?: { calls: number; input_tokens: number; output_tokens: number; unknown_calls: number };
+}
 export interface StudioStatus {
   trace_ui_url?: string;
   settings: { account_id?: string; embedding_account_id?: string; embedding_model?: string };
   active_index_version?: string;
+  active_index?: StudioIndexJob;
+  library_sources?: number;
   worker?: { heartbeat?: string };
-  latest_build?: { id: string; status: string; error?: string; coverage?: { techniques?: number; sources?: number } };
+  latest_build?: StudioIndexJob;
 }
 const prefix = '/api/story-studio';
 export const studio = {
   status: () => client.get<StudioStatus>(prefix + '/status').then(r => r.data),
   configure: (account_id: string, embedding_model: string, embedding_account_id?: string) => client.put(prefix + '/settings', { account_id, embedding_model, embedding_account_id }),
   testSettings: (account_id: string, embedding_model: string, embedding_account_id?: string) => client.post(prefix + '/settings/test', { account_id, embedding_model, embedding_account_id }),
-  build: (request_id: string) => client.post(prefix + '/index-builds', { request_id }),
+  build: (request_id: string, target: { mode?: 'auto' | 'reembed' | 'rebuild'; embedding_account_id?: string; embedding_model?: string; source_index_version?: string } = {}) => client.post(prefix + '/index-builds', { request_id, ...target }),
   retryBuild: (id: string) => client.post(prefix + '/index-builds/' + id + '/retry', { request_id: crypto.randomUUID() }),
   runs: (page = 1) => client.get<StudioRun[]>(prefix + '/runs', { params: { page } }).then(r => r.data),
   run: (id: string) => client.get<StudioRun>(prefix + '/runs/' + id).then(r => r.data),

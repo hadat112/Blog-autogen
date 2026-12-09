@@ -2,11 +2,12 @@
 import hashlib
 import json
 from sqlalchemy import select
-from app.db.models import Article, StudioIndex, AppSetting
+from app.db.models import Article, StudioIndex
 from studio_worker.providers import StudioProvider
+from studio_worker.index_vectors import embed_material
+from app.services.studio_index_store import material_hash
 from studio_worker.outputs import validate_technique
 from studio_worker.prompts import build_messages
-from app.services.story_studio_store import StudioStore
 
 
 def build_index(db, index_id):
@@ -17,9 +18,10 @@ def build_index(db, index_id):
     index.error = None
     db.commit()
     settings = index.settings
+    if settings.get("operation") == "reembed" or settings.get("compiled_ready"):
+        embed_material(db, index)
+        return
     provider = StudioProvider(db, settings["account_id"], index.id)
-    embedding_account_id = settings.get("embedding_account_id") or settings["account_id"]
-    embedding_provider = provider if embedding_account_id == settings["account_id"] else StudioProvider(db, embedding_account_id, index.id)
     sources = db.scalars(select(Article)).all()
     cards = list(index.entries or [])
     evidence = list(index.source_entries or [])
@@ -103,20 +105,9 @@ def build_index(db, index_id):
             index.settings = {**index.settings, "synthesis_batches": dict(batches)}
             db.commit()
         cards.extend({**card, "id": f"{offset}:{card['id']}"} for card in synthesized_cards)
-    model = settings["embedding_model"]
-    card_vectors = embedding_provider.embed([json.dumps(c, ensure_ascii=False) for c in cards], model)
-    source_vectors = embedding_provider.embed([s["summary"] for s in evidence], model)
-    index.entries = [{**c, "vector": v} for c, v in zip(cards, card_vectors)]
-    index.source_entries = [{**c, "vector": v} for c, v in zip(evidence, source_vectors)]
-    index.status = "completed"
-    index.settings = {**index.settings, "coverage": {"techniques": len(cards), "sources": len(evidence)}}
-    active = db.get(AppSetting, "studio_active_index")
-    if active:
-        active.value = {"id": index.id}
-    else:
-        db.add(AppSetting(key="studio_active_index", value={"id": index.id}))
-    StudioStore(db)._audit(index.id, f"index-active:{index.id}", "index_activated", {
-        "index_version": index.id, "source_count": len(evidence), "technique_count": len(cards),
-        "embedding_model": model,
-    })
+    index.entries = cards
+    index.source_entries = evidence
+    index.settings = {**index.settings, "compiled_ready": True,
+                      "material_fingerprint": material_hash(cards, evidence)}
     db.commit()
+    embed_material(db, index)
