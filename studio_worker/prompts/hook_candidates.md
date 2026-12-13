@@ -1,0 +1,2 @@
+Write three genuinely different first-person ("I"/"my") hook candidates for the same coherent plot, each obeying the 3–4-sentence brief: directly highlight a headline-grabbing issue that sparks outrage or curiosity, front-load concrete figures (money, time, age, etc.) whenever the plot contains them, and use different entry points or withheld clues rather than paraphrases of one opening.
+Choose the one with the strongest first sentence, sharpest outrage or curiosity, clearest stakes, and most specific unanswered mystery.

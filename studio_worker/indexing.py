@@ -7,7 +7,7 @@ from studio_worker.providers import StudioProvider
 from studio_worker.index_vectors import embed_material
 from app.services.studio_index_store import material_hash
 from studio_worker.outputs import validate_technique
-from studio_worker.prompts import build_messages
+from studio_worker.prompts import build_messages, load_prompt
 
 
 def build_index(db, index_id):
@@ -46,13 +46,7 @@ def build_index(db, index_id):
                 "summary": summary, "opening_location": opening,
             }
         else:
-            instruction = (
-                "Analyze the narrative structure and opening. Return JSON with group "
-                "(universal plot description for grouping translations), technique "
-                "(abstract curiosity mechanism), question (reader curiosity), payoff "
-                "(abstract resolution), summary (specific plot summary for comparison), "
-                "opening_location (title/body/missing). Identify Part 2 as missing opening."
-            )
+            instruction = load_prompt("index_analysis")
             analysis = provider.generate("index_analysis", build_messages(
                 instruction, {"source": {"title": article.original_title, "text": text}}
             ))
@@ -83,15 +77,7 @@ def build_index(db, index_id):
         if batch_key in batches:
             synthesized_cards = batches[batch_key]
         else:
-            instruction = (
-                "Choose ONE abstract opening technique supported by at least two reference stories. "
-                'Return exactly {"cards":[{"id":"short-id","group":"technique family",'
-                '"technique":"abstract curiosity mechanism","question":"reader curiosity",'
-                '"payoff":"resolution mechanism","source_ids":["source id"]}]}. '
-                "Use short sentences and two source IDs where possible. Group translations "
-                "of the same plot as one underlying story. Remove names, quotations and distinctive "
-                "events. Every source ID must be present in REFERENCE_DATA."
-            )
+            instruction = load_prompt("index_synthesis")
             synthesized = provider.generate("index_synthesis", build_messages(
                 instruction, {"sources": compact_batch}
             ))

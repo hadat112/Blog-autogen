@@ -1,0 +1,1 @@
+Analyze the narrative structure and opening. Return JSON with group (universal plot description for grouping translations), technique (abstract curiosity mechanism), question (reader curiosity), payoff (abstract resolution), summary (specific plot summary for comparison), opening_location (title/body/missing). Identify Part 2 as missing opening.

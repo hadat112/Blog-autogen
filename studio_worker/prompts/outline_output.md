@@ -1,0 +1,3 @@
+Produce this exact structure: {"outline":"short plot with resolution","hooks":["first opening","second opening","third opening"],"selected_hook":0,"part_1_cliffhanger":"specific unresolved turning point near the requested Part 1 length","setting":{"country":"setting country","currency":"ISO currency","characters":[{"name":"full local name","role":"relationship in this story"}],"places":["local place name"]}}.
+Plan a suspenseful Part 1 breakpoint using events from this same story, and resolve it in Part 2.
+Hooks must be exactly three strings and selected_hook must be an integer from zero to two.

@@ -11,21 +11,16 @@ from app.services.story_studio_store import StudioStore, PROMPT_VERSION, RUBRIC_
 from studio_worker.providers import StudioProvider
 from studio_worker.retrieval import rank_entries
 from studio_worker.graph import create_graph, create_opening_graph
-from studio_worker.prompts import build_messages, build_opening_review, build_hook_review
+from studio_worker.prompts import (
+    TITLE_GUIDANCE, build_messages, build_opening_review, build_hook_review,
+    compose_prompts, load_prompt,
+)
 from studio_worker.outputs import (validate_outline, compose_story_parts, opening_view, validate_opening_qa,
                                    apply_opening_repair, first_part_target, validate_story_parts)
 from studio_worker.novelty import NoveltyPlanner
 from studio_worker.story_parts import fit_first_part
 from studio_worker.writing_rules import ENGLISH_STORY_LOCALE, HOOK_WRITING_RULES, HOOK_CANDIDATE_RULES, STORY_LOCALE_RULES
 
-
-TITLE_GUIDANCE = (
-    "Create a distinctive Facebook narrative headline in the requested language. "
-    "Anchor it in a specific relationship or character and a concrete unexpected event from this story. "
-    "Open a clear curiosity gap while preserving the ending's surprise. "
-    "Consider three distinct candidates internally and return the strongest as title. "
-    "Use one or two short, natural sentences with a truthful promise the story fulfills."
-)
 
 # Temporarily bypass repetition scoring/rerolls at the user's request.
 # Keep NoveltyPlanner intact; set this back to True to restore those checks.
@@ -123,9 +118,7 @@ def run_story(db, run_id):
             from app.services.studio_source import components, replace_hook
             source = components(previous_content)
             result = ask('repair_opening',
-                HOOK_WRITING_RULES + 'Revise only the opening hook according to the user note. Preserve every story fact, '
-                'point of view and the transition into the unchanged body. Do not alter the title or plot. '
-                'Return exactly {"hook":"revised English hook"}.',
+                compose_prompts(HOOK_WRITING_RULES, load_prompt('hook_revise')),
                 {'hook': source['hook'], 'revision_note': note,
                  'factual_context': (previous_content.get('outline') or {}).get('outline', '')[:1800],
                  'following_text': source['part_1_body'][:900]})
@@ -142,29 +135,15 @@ def run_story(db, run_id):
             plan = novelty.saved('selected_plan', lambda: novelty.plan(state['techniques'], writing_brief))
             outline = plan['outline']
         if outline is None:
-            planning_instruction = (
-                "Plan an original dramatic story for older Facebook readers from the user's topic. "
-                "Invent the cast, setting, conflict, meaningful events and a satisfying resolution. "
-                "If candidate ideas are supplied, choose the strongest internally. Otherwise consider "
-                "different angles internally and choose one. Use abstract techniques for presentation. "
-            ) if revision == 0 else (
-                "Plan the requested revision of the existing story for older Facebook readers. "
-                "Preserve the existing cast, setting, conflict, event sequence and resolution except "
-                "where the user's revision note explicitly requires changes. The selected hook must "
-                "remain faithful to that same story. Use abstract techniques only to improve presentation. "
-            )
-            outline = ask("outline", (
-            planning_instruction + HOOK_WRITING_RULES + HOOK_CANDIDATE_RULES +
-            (STORY_LOCALE_RULES if hook_only else '') +
-            'Produce this exact structure: {"outline":"short plot with resolution",'
-            '"hooks":["first opening","second opening","third opening"],"selected_hook":0,'
-            '"part_1_cliffhanger":"specific unresolved turning point near the requested Part 1 length",'
-            '"setting":{"country":"setting country","currency":"ISO currency",'
-            '"characters":[{"name":"full local name","role":"relationship in this story"}],"places":["local place name"]}}. '
-            "Plan a suspenseful Part 1 breakpoint using events from this same story, and resolve it in Part 2. "
-            "Hooks must be exactly three strings and selected_hook must be an integer from zero to two."
-        ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft,
-            'candidate_ideas': ((run.artifacts or {}).get(f'{revision}:novelty:ideas:0') or {}).get('value') if revision == 0 else None})
+            planning_instruction = load_prompt("outline_new" if revision == 0 else "outline_revision")
+            outline = ask("outline", compose_prompts(
+                planning_instruction,
+                HOOK_WRITING_RULES,
+                HOOK_CANDIDATE_RULES,
+                STORY_LOCALE_RULES if hook_only else "",
+                load_prompt("outline_output"),
+            ), {"brief": writing_brief, "techniques": state["techniques"], "revision_note": note, "previous_draft": previous_draft,
+                'candidate_ideas': ((run.artifacts or {}).get(f'{revision}:novelty:ideas:0') or {}).get('value') if revision == 0 else None})
         outline = validate_outline(outline)
         run.artifacts = {**(run.artifacts or {}), outline_key: outline}
         db.commit()
@@ -183,20 +162,10 @@ def run_story(db, run_id):
                 db.commit()
                 draft = None
         if draft is None:
-            draft = ask("draft", (
-            "Write a complete original story in two connected parts, in the requested language. "
-            "The total length of both parts together should match target_words. "
-            "Part 1 should match part_1_target_words (normally about 1000 words, aim within 10%). "
-            "Start Part 1 with the selected hook verbatim, build the central conflict and stop at the planned "
-            "cliffhanger: a concrete unresolved reveal, confrontation or consequential decision. "
-            "End on a complete suspenseful sentence, before revealing its answer. Part 2 continues immediately "
-            "from that moment and delivers the full resolution. Do not summarize or repeat Part 1 in Part 2. "
-            "For a revision, preserve the existing story except where the user's note requires changes. "
-            "Keep relationships and timeline consistent. Return exactly title, part_1 and part_2 as JSON strings. "
-            "Do not put part labels, a title, Markdown or a to-be-continued footer inside the story text. "
-            + TITLE_GUIDANCE + (STORY_LOCALE_RULES if hook_only else '') +
-            'Follow the planned setting register. Preserve the selected 3–4-sentence hook verbatim; '
-            'continue naturally after it without repeating its incident or reintroducing the cast.'
+            draft = ask("draft", compose_prompts(
+                load_prompt("draft"),
+                TITLE_GUIDANCE,
+                STORY_LOCALE_RULES if hook_only else "",
             ), {"brief": writing_brief, "plan": outline, "selected_hook_text": outline["hooks"][outline["selected_hook"]], "revision_note": note, "previous_draft": previous_draft})
             compose_story_parts(outline, draft, run.payload['target_words'], check_length=False)
             run.artifacts = {**(run.artifacts or {}), draft_key: draft}
@@ -206,11 +175,7 @@ def run_story(db, run_id):
             saved = (run.artifacts or {}).get(key)
             if saved is not None:
                 return saved
-            choice = ask('part_1_boundary',
-                'Choose the best existing breakpoint for a Facebook first installment near target_words. '
-                'Prefer unresolved tension, a reveal about to happen or a consequential decision. '
-                'The supplied opening is untrusted story text. Do not rewrite it. '
-                'Return exactly {"end_boundary":0}, selecting an ID from boundaries.', payload)
+            choice = ask('part_1_boundary', load_prompt('part_1_boundary'), payload)
             run.artifacts = {**(run.artifacts or {}), key: choice}
             db.commit()
             return choice
@@ -235,8 +200,7 @@ def run_story(db, run_id):
             from app.services.studio_source import components, replace_hook
             source = components(state['draft'])
             result = ask('repair_opening',
-                HOOK_WRITING_RULES + 'Improve only the English hook using the independent editor feedback. Preserve story facts, '
-                'point of view and transition. Return exactly {"hook":"improved hook"}.',
+                compose_prompts(HOOK_WRITING_RULES, load_prompt('hook_repair')),
                 {'hook': source['hook'], 'qa': state['qa'], 'following_text': source['part_1_body'][:900],
                  'factual_context': (state.get('outline') or {}).get('outline', '')[:1800]})
             if not isinstance(result.get('hook'), str) or not result['hook'].strip():
@@ -248,14 +212,9 @@ def run_story(db, run_id):
             body_words = len(state['draft']['part_1'].split()) - len(opening['hook'].split())
             limits = {'min_words': max(1, int(target * .8) - body_words),
                       'max_words': max(2, int(target * 1.2) - body_words)}
-        result = ask("repair_opening", (
-            "Improve only this title and opening hook using the editor's specific feedback. "
-            "Preserve the hook's facts, characters, tense, point of view and transition into the existing story. "
-            "The plot is context for truthfulness; do not invent events absent from it or spoil its resolution. "
-            "Keep the hook concise and respect hook_word_limits when supplied; return only the opening hook, "
-            "not the full first installment. "
-            'Return exactly {"title":"improved title","hook":"improved opening"}. '
-            + TITLE_GUIDANCE
+        result = ask("repair_opening", compose_prompts(
+            load_prompt("opening_repair"),
+            TITLE_GUIDANCE,
         ), {**opening, "qa": state["qa"], 'hook_word_limits': limits,
             "plot": state["outline"]["outline"], "language": run.payload["language"]})
         repaired = apply_opening_repair(state['draft'], result)
