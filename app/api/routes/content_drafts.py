@@ -110,7 +110,7 @@ async def upload_draft_image(draft_id: str, image: UploadFile = File(...), db: S
     db.refresh(draft)
     if previous:
         Path(previous).unlink(missing_ok=True)
-    return draft
+    return ContentDraftService(db).get(draft_id)
 
 
 @router.post("/{draft_id}/publish", response_model=DraftResponse)

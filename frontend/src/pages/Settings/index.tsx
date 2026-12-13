@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ChevronRight,
+  Database,
   Globe2,
   Languages,
   LibraryBig,
@@ -27,6 +28,7 @@ import { Button } from '../../components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
+import { StorageSettings } from './StorageSettings';
 
 type LanguageForm = {
   code: string;
@@ -40,7 +42,7 @@ const emptyForm: LanguageForm = {
   is_active: true,
 };
 
-type SettingsScreen = 'menu' | 'translation' | 'proxy' | 'patterns' | 'languages';
+type SettingsScreen = 'menu' | 'translation' | 'proxy' | 'patterns' | 'languages' | 'storage';
 
 const formatBytes = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`;
@@ -199,6 +201,8 @@ const Settings = () => {
     });
   };
 
+  if (activeScreen === 'storage') return <StorageSettings onBack={() => setActiveScreen('menu')} />;
+
   if (activeScreen === 'menu') {
     return (
       <div className="space-y-6">
@@ -210,6 +214,13 @@ const Settings = () => {
         </div>
 
         <div className="grid gap-3 md:grid-cols-2">
+          <button type="button" onClick={() => setActiveScreen('storage')}
+            className="flex items-center justify-between rounded-md border border-border-default bg-surface p-4 text-left shadow-sm transition-colors hover:bg-surface-subtle">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-surface-subtle text-content-primary"><Database size={18} /></div>
+              <div><div className="font-semibold text-content-primary">Dung lượng & dọn dẹp</div><div className="text-sm text-content-secondary">Giới hạn lưu trữ và dọn dữ liệu cũ.</div></div>
+            </div><ChevronRight size={18} className="shrink-0 text-content-secondary" />
+          </button>
           <button
             type="button"
             onClick={() => setActiveScreen('translation')}
@@ -444,7 +455,7 @@ const Settings = () => {
           <form onSubmit={saveSettings}>
             <CardContent className="space-y-5 p-5">
               <label className="flex cursor-pointer items-start justify-between gap-4 rounded-lg border border-border-default p-4">
-                <span><span className="block font-semibold text-content-primary">Auto collect source articles</span><span className="mt-1 block text-sm text-content-secondary">Save each new workflow source in Pattern Library before AI processing. Existing source slugs are skipped.</span></span>
+                <span><span className="block font-semibold text-content-primary">Auto collect source articles</span><span className="mt-1 block text-sm text-content-secondary">Save each new workflow source in Pattern Library before AI processing. Existing source slugs are skipped. Turning this off does not disable saving generated stories or recovery for unfinished work. Manage disposable data in Dung lượng & dọn dẹp.</span></span>
                 <input type="checkbox" checked={settingsForm.auto_collect_patterns} onChange={(event) => setSettingsForm({ ...settingsForm, auto_collect_patterns: event.target.checked })} />
               </label>
               <label className="flex cursor-pointer items-start justify-between gap-4 rounded-lg border border-border-default p-4">

@@ -14,6 +14,7 @@ from app.db.migrations import run_migrations
 from app.services.workflow_job_service import WorkflowJobService
 from app.services.job_retention_service import JobRetentionService
 from app.services.error_sanitizer import sanitize_error
+from app.api.routes import storage
 
 
 run_migrations(engine, Base.metadata)
@@ -71,6 +72,7 @@ app.include_router(pipelines.router)
 app.include_router(jobs.router)
 app.include_router(languages.router)
 app.include_router(settings.router)
+app.include_router(storage.router)
 app.include_router(content_drafts.router)
 app.include_router(patterns.router)
 app.include_router(theme_rules.router)

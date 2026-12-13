@@ -35,6 +35,8 @@ Windows: double-click install_windows.bat, then run.bat. Missing Python 3.11 is 
 
 Installer uses requirements-release.txt, installs the local package without re-resolving runtime dependencies, and verifies the full Studio stack. Run scripts locate the project correctly from either a source checkout or release root. Launcher owns port reservation and SIGINT/SIGTERM cleanup; the browser opens after API and worker readiness. A missing/dead worker stops the API with an error rather than leaving a nonfunctional page. Versioned SQLite DBs are backed up before pending migrations.
 
+Worker readiness matches a fresh heartbeat to a UUID generated for each launcher invocation and passed through `STORY_AUTOGEN_WORKER_INSTANCE_ID`. Both heartbeat writers retain that UUID. PID is diagnostic only: Windows virtual-environment redirectors can have a different PID from the Python process executing the worker. Keep the instance check and heartbeat freshness check when updating the launcher.
+
 See TRANSFER_DATA.txt for moving data without re-embedding. External AI/embedding endpoints still require valid credentials and network access; localhost refers to the destination machine.
 
 ## Verification

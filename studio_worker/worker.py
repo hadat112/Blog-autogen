@@ -34,12 +34,17 @@ def worker_lock(path):
         connection.close()
 
 
+def heartbeat_value(now=None):
+    return {"heartbeat": (now or datetime.utcnow()).isoformat(), "pid": os.getpid(),
+            "instance_id": os.getenv("STORY_AUTOGEN_WORKER_INSTANCE_ID")}
+
+
 def tick():
     owner = str(uuid.uuid4())
     now = datetime.utcnow()
     with SessionLocal() as db:
         heartbeat = db.get(AppSetting, "studio_worker")
-        value = {"heartbeat": now.isoformat(), "pid": os.getpid()}
+        value = heartbeat_value(now)
         if heartbeat:
             heartbeat.value = value
         else:
@@ -121,7 +126,7 @@ def heartbeat_loop():
         try:
             with SessionLocal() as db:
                 row = db.get(AppSetting, "studio_worker")
-                value = {"heartbeat": datetime.utcnow().isoformat(), "pid": os.getpid()}
+                value = heartbeat_value()
                 if row:
                     row.value = value
                 else:

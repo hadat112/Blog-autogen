@@ -12,9 +12,21 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 import webbrowser
 
 from release_check import project_root, verify_runtime
+
+
+def worker_is_ready(value, instance_id):
+    """Windows venv redirectors can give Popen a different PID from the worker."""
+    if not instance_id or not isinstance(value, dict) or value.get('instance_id') != instance_id:
+        return False
+    try:
+        age = (datetime.utcnow() - datetime.fromisoformat(value.get('heartbeat', ''))).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < 15
 
 
 def stop_worker(worker):
@@ -104,7 +116,10 @@ def main() -> int:
 
         server = ManagedServer(uvicorn.Config(app, host='127.0.0.1', port=port, reload=False, timeout_graceful_shutdown=10))
         options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
-        worker = subprocess.Popen([sys.executable, '-m', 'studio_worker.worker'], cwd=root, **options)
+        instance_id = str(uuid.uuid4())
+        worker_environment = os.environ.copy()
+        worker_environment['STORY_AUTOGEN_WORKER_INSTANCE_ID'] = instance_id
+        worker = subprocess.Popen([sys.executable, '-m', 'studio_worker.worker'], cwd=root, env=worker_environment, **options)
         url = f'http://127.0.0.1:{port}'
         print(f'Story Autogen: {url}\nData folder: {root / "var"}\nPress Ctrl+C to stop both the app and Studio worker.', flush=True)
 
@@ -122,12 +137,11 @@ def main() -> int:
                         with SessionLocal() as db:
                             row = db.get(AppSetting, 'studio_worker')
                             value = row.value if row else {}
-                            age = (datetime.utcnow() - datetime.fromisoformat(value.get('heartbeat', ''))).total_seconds()
-                            ready = value.get('pid') == worker.pid and 0 <= age < 15
+                            ready = worker_is_ready(value, instance_id)
                     except Exception:
                         ready = False
                     if ready:
-                        print(f'API and Studio worker ready (PID {worker.pid}).', flush=True)
+                        print(f'API and Studio worker ready (PID {value.get("pid")}).', flush=True)
                         if os.environ.get('STORY_AUTOGEN_NO_BROWSER') != '1':
                             try:
                                 webbrowser.open(url)

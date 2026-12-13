@@ -4,6 +4,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.db import models
+from app.services.draft_content_archive import hydrate_content
 
 
 EDITABLE_STATES = {"generating", "ready_for_review", "generation_failed", "publish_failed", "publish_unknown"}
@@ -23,7 +24,7 @@ class ContentDraftService:
             query = query.filter(models.ContentDraft.kind == kind)
         if pipeline_id:
             query = query.filter(models.ContentDraft.pipeline_id == pipeline_id)
-        return query.order_by(models.ContentDraft.updated_at.desc()).all()
+        return [hydrate_content(self.db, row) for row in query.order_by(models.ContentDraft.updated_at.desc()).all()]
 
     def list_page(self, kind=None, pipeline_id=None, page=1, page_size=20):
         page = max(1, page)
@@ -35,10 +36,10 @@ class ContentDraftService:
             query = query.filter(models.ContentDraft.pipeline_id == pipeline_id)
         total = query.count()
         items = query.order_by(models.ContentDraft.updated_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
-        return {"items": items, "total": total, "page": page, "page_size": page_size}
+        return {"items": [hydrate_content(self.db, row) for row in items], "total": total, "page": page, "page_size": page_size}
 
     def get(self, draft_id):
-        return self.db.query(models.ContentDraft).filter(models.ContentDraft.id == draft_id).first()
+        return hydrate_content(self.db, self.db.query(models.ContentDraft).filter(models.ContentDraft.id == draft_id).first())
 
     def create(self, data, state=None):
         values = data.model_dump(exclude={"version"}) if hasattr(data, "model_dump") else dict(data)

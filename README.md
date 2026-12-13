@@ -263,6 +263,12 @@ packaging/PACKAGING_GUIDE.md
 
 The Web UI stores accounts, pipelines, and job history in local SQLite. Global translation settings are stored in `config.yaml`.
 
+**Settings → Storage & cleanup** shows database, checkpoint, backup and reusable-space usage. Configure minimum age, newest records to keep and maximum records per cleanup. The job-history limit defaults to 500 and the full successful-draft limit to 100. Automatic count retention is available but stays off until explicitly enabled and saved. The failed-workflow-draft limit defaults to 50 and can be lowered to 0. Limits are soft: running, uncertain, published and referenced work is protected. Failed unpublished workflow drafts can be explicitly discarded as described below.
+
+For a simple manual action, use **Dung lượng & dọn dẹp → Dọn theo số ngày**. Enter 0–3650 days and select **Xem dữ liệu sẽ xóa**. This mode ignores count-retention thresholds, previews up to 500 eligible operations across all supported categories, and still requires confirmation and a verified backup. Zero days considers all safely completed data; unfinished work and current dependencies remain protected. Failed drafts remain protected unless the separate include-failures checkbox is selected. It does not change saved preferences or automatic retention.
+
+Manual cleanup requires a fresh preview and confirmation. Every manual or automatic cleanup locks and rechecks eligibility, creates a complete SQLite backup in `var/backups/`, verifies it, and commits the cleanup as one transaction. If a preview is stale or the backup fails, nothing is cleaned. Source articles, published stories, Studio revisions/translations, accounts and publication receipts are retained. The optional failed-draft deletion removes the selected failed draft, its original input/content, recovery data, composition and associated inactive jobs; it requires a second explicit abandonment acknowledgement for manual cleanup. Count retention preserves the newest 50 eligible failed workflow drafts by default and proposes excess failures without an age wait; age-only cleanup uses the selected day threshold. Studio drafts, any publication evidence and externally referenced jobs are excluded. Older successful non-Studio draft bodies are compressed with a verified checksum and remain readable through the app; they are not discarded. Checkpoints, story similarity cache and backup files are excluded from deletion. Clearing data frees space inside SQLite for reuse; it does not necessarily shrink the database file. Backups consume additional disk space and are not automatically removed.
+
 Local Web UI database:
 
 ```text
@@ -432,3 +438,5 @@ STUDIO_OTLP_ENDPOINT=http://127.0.0.1:6006/v1/traces STUDIO_TRACE_UI_URL=http://
 ```
 
 Run backend checks with `uv run --extra dev pytest tests -q`. From `frontend`, run `pnpm exec tsc --noEmit`, `pnpm build` and `pnpm exec playwright test story-studio.spec.ts`.
+
+The optional automatic-retention toggle applies three configured rules: old job history, lossless compaction of successful drafts, and excess failed unpublished workflow drafts. Automatic mode stays off until explicitly enabled and saved. Do not enable it if you want to review every individual batch manually. Every batch still requires a verified database backup.

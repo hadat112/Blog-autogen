@@ -21,7 +21,7 @@ def db():
         session.close()
 
 
-def test_prune_keeps_500_newest_jobs_and_does_not_delete_active_jobs(db):
+def test_legacy_hook_does_not_silently_remove_history(db):
     now = datetime.utcnow()
     db.add_all([
         models.Job(id=f"job-{index}", status="success", start_time=now - timedelta(seconds=index))
@@ -32,12 +32,12 @@ def test_prune_keeps_500_newest_jobs_and_does_not_delete_active_jobs(db):
 
     deleted = JobRetentionService(db).prune()
 
-    assert deleted == 2
-    assert db.query(models.Job).count() == 500
+    assert deleted == 0
+    assert db.query(models.Job).count() == 502
     assert db.get(models.Job, "old-running") is not None
 
 
-def test_prune_compacts_old_successful_draft_bodies_but_keeps_metadata(db):
+def test_legacy_hook_preserves_all_final_story_bodies(db):
     now = datetime.utcnow()
     db.add_all([
         models.ContentDraft(
@@ -57,5 +57,5 @@ def test_prune_compacts_old_successful_draft_bodies_but_keeps_metadata(db):
     JobRetentionService(db).prune()
 
     assert db.get(models.ContentDraft, "draft-0").content == "large generated story"
-    assert db.get(models.ContentDraft, "draft-100").content == ""
+    assert db.get(models.ContentDraft, "draft-100").content == "large generated story"
     assert db.get(models.ContentDraft, "draft-100").wp_post_id == "100"
