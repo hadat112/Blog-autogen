@@ -293,3 +293,34 @@ def test_studio_manage_valid_routes_and_distribution_validation():
         assert res["result"] == {"status": "ok"}
         assert seen_paths[-1][0] == expected_path
         assert seen_paths[-1][1]["request_id"] == "req-9"
+
+
+def test_studio_distribution_waits_while_translating():
+    polls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        if request.method == "GET" and request.url.path == "/api/story-studio/runs/r-tr/distribution":
+            polls += 1
+            status = "translating" if polls == 1 else "ready"
+            return httpx.Response(200, json={
+                "run_id": "r-tr",
+                "draft_version": 1,
+                "latest_version": 1,
+                "source_title": "Story",
+                "translations": [{"id": "tr1", "language": "czech", "status": status, "model": "m1"}],
+                "deliveries": [],
+            })
+        return httpx.Response(404)
+
+    mcp = _build_mcp(handler)
+    res = _call_tool(mcp, "studio_get_distribution", {
+        "run_id": "r-tr",
+        "draft_version": 1,
+        "wait": True,
+        "timeout_seconds": 5,
+    })
+    assert polls == 2
+    assert res["ok"] is True
+    assert res["timed_out"] is False
+    assert res["translations"][0]["status"] == "ready"

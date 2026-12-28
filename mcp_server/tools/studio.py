@@ -15,7 +15,7 @@ from mcp_server.projections import (
 from mcp_server.waiter import TIMEOUT_HINT, wait_until
 
 _ACTIVE_RUN_STATUSES = {"queued", "running", "revising", "cancelling"}
-_ACTIVE_DIST_STATUSES = {"queued", "running", "waiting_translation", "publishing", "cancelling"}
+_ACTIVE_DIST_STATUSES = {"queued", "running", "translating", "waiting_translation", "publishing", "cancelling"}
 
 
 def _req_id(request_id: str) -> str:
