@@ -19,6 +19,7 @@
 - [📦 Packaging Releases](#-packaging-releases)
 - [⚙️ Configuration, Concurrency & Storage](#️-configuration-concurrency--storage)
 - [🔭 Local Trace Viewer (Optional)](#-local-trace-viewer-optional)
+- [🔌 Local MCP Server](#-local-mcp-server)
 - [🔧 Troubleshooting](#-troubleshooting)
 - [🧪 Development & Testing](#-development--testing)
 
@@ -296,3 +297,41 @@ pnpm test:e2e
 # Or run Story Studio suite specifically
 pnpm exec playwright test story-studio.spec.ts
 ```
+
+---
+
+## 🔌 Local MCP Server
+
+Story Autogen exposes a local **stdio** Model Context Protocol server (`python -m mcp_server`) with 17 tools covering discovery, V1/V2 article workflows, and Story Studio runs/distribution. Start the local Story Autogen backend (`./dev.sh` or `uv run uvicorn app.main:app`) before invoking tools.
+
+Add to your MCP client's `mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "story-autogen": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/path/to/story-autogen",
+        "run",
+        "python",
+        "-m",
+        "mcp_server"
+      ],
+      "env": {
+        "STORY_AUTOGEN_API_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}
+```
+
+### Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `STORY_AUTOGEN_API_URL` | `http://127.0.0.1:8000` | Base URL of the local Story Autogen FastAPI server |
+| `STORY_AUTOGEN_HTTP_TIMEOUT` | `30.0` | HTTP request timeout in seconds |
+| `STORY_AUTOGEN_WAIT_TIMEOUT` | `180.0` | Default server-side polling budget in seconds (`wait=true`) |
+| `STORY_AUTOGEN_POLL_INTERVAL` | `3.0` | Polling interval in seconds when `wait=true` |
