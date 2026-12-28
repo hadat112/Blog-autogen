@@ -258,10 +258,21 @@ def test_studio_list_get_update_and_distribution_tools():
 
 def test_studio_manage_valid_routes_and_distribution_validation():
     seen_paths: list[tuple[str, dict]] = []
+    long_brief = "brief-chunk " * 1000
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         seen_paths.append((request.url.path, body))
+        if request.url.path == "/api/story-studio/runs/r1/retry":
+            return httpx.Response(200, json={
+                "id": "r1",
+                "status": "queued",
+                "step": "queued",
+                "draft_version": 1,
+                "payload": {"brief": long_brief},
+                "error": None,
+                "created_at": "2026-12-28T00:00:00Z",
+            })
         return httpx.Response(200, json={"status": "ok"})
 
     mcp = _build_mcp(handler)
@@ -290,7 +301,13 @@ def test_studio_manage_valid_routes_and_distribution_validation():
             args["draft_version"] = draft_version
         res = _call_tool(mcp, "studio_manage", args)
         assert res["ok"] is True
-        assert res["result"] == {"status": "ok"}
+        if target_type == "run":
+            assert res["result"]["run_id"] == "r1"
+            assert res["result"]["status"] == "queued"
+            assert len(res["result"]["brief_preview"]) <= 123
+            assert long_brief not in json.dumps(res)
+        else:
+            assert res["result"] == {"status": "ok"}
         assert seen_paths[-1][0] == expected_path
         assert seen_paths[-1][1]["request_id"] == "req-9"
 
@@ -324,3 +341,102 @@ def test_studio_distribution_waits_while_translating():
     assert res["ok"] is True
     assert res["timed_out"] is False
     assert res["translations"][0]["status"] == "ready"
+
+
+def test_studio_distribution_ready_auto_publish_keeps_polling_vs_manual_stops():
+    auto_polls = 0
+    manual_polls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal auto_polls, manual_polls
+        if request.method == "GET" and request.url.path == "/api/story-studio/runs/r-auto/distribution":
+            auto_polls += 1
+            if auto_polls == 1:
+                dl_status = "ready"
+            else:
+                dl_status = "published"
+            return httpx.Response(200, json={
+                "run_id": "r-auto",
+                "draft_version": 1,
+                "latest_version": 1,
+                "source_title": "Story",
+                "translations": [{"id": "tr1", "language": "czech", "status": "ready", "model": "m1"}],
+                "deliveries": [{
+                    "id": "d1",
+                    "translation_id": "tr1",
+                    "pipeline_id": "p1",
+                    "pipeline_name": "CZ",
+                    "language": "Czech",
+                    "status": dl_status,
+                    "auto_publish": True,
+                    "wp_post_id": 12 if dl_status == "published" else None,
+                    "wp_url": "https://cz.example/12" if dl_status == "published" else None,
+                }],
+            })
+        if request.method == "GET" and request.url.path == "/api/story-studio/runs/r-manual/distribution":
+            manual_polls += 1
+            return httpx.Response(200, json={
+                "run_id": "r-manual",
+                "draft_version": 1,
+                "latest_version": 1,
+                "source_title": "Story",
+                "translations": [{"id": "tr1", "language": "czech", "status": "ready", "model": "m1"}],
+                "deliveries": [{
+                    "id": "d2",
+                    "translation_id": "tr1",
+                    "pipeline_id": "p1",
+                    "pipeline_name": "CZ",
+                    "language": "Czech",
+                    "status": "ready",
+                    "auto_publish": False,
+                }],
+            })
+        return httpx.Response(404)
+
+    mcp = _build_mcp(handler)
+
+    auto_res = _call_tool(mcp, "studio_get_distribution", {
+        "run_id": "r-auto",
+        "draft_version": 1,
+        "wait": True,
+        "timeout_seconds": 5,
+    })
+    assert auto_polls == 2
+    assert auto_res["ok"] is True
+    assert auto_res["timed_out"] is False
+    assert auto_res["deliveries"][0]["status"] == "published"
+
+    manual_res = _call_tool(mcp, "studio_get_distribution", {
+        "run_id": "r-manual",
+        "draft_version": 1,
+        "wait": True,
+        "timeout_seconds": 5,
+    })
+    assert manual_polls == 1
+    assert manual_res["ok"] is True
+    assert manual_res["timed_out"] is False
+    assert manual_res["deliveries"][0]["status"] == "ready"
+
+
+def test_studio_wait_uses_config_wait_timeout_and_guards_missing_run_id():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/story-studio/runs/r-slow":
+            return httpx.Response(200, json={"id": "r-slow", "status": "running", "step": "writing", "draft_version": 0})
+        if request.method == "POST" and request.url.path == "/api/story-studio/runs":
+            return httpx.Response(200, text="<html>ok</html>", headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    cfg = McpConfig(api_url="http://test.local", http_timeout=5.0, wait_timeout=0.0, poll_interval=0.01)
+    client = StoryAutogenClient(cfg, transport=httpx.MockTransport(handler))
+    mcp = MCPServer("test")
+    register_studio_tools(mcp, client)
+
+    timed_out = _call_tool(mcp, "studio_get_run", {"run_id": "r-slow", "wait": True})
+    assert timed_out["ok"] is True
+    assert timed_out["timed_out"] is True
+    assert timed_out["hint"] == TIMEOUT_HINT
+
+    missing_id = _call_tool(mcp, "studio_start_run", {"brief": "Test", "wait": True})
+    assert missing_id["ok"] is False
+    assert missing_id["error_code"] == "upstream_error"
+    assert "run id" in missing_id["message"]

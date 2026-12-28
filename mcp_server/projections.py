@@ -66,6 +66,22 @@ def _extract_published_urls(outputs: dict[str, Any]) -> dict[str, str]:
     return urls
 
 
+def _extract_log_text(entry: Any) -> str | None:
+    if isinstance(entry, dict):
+        text = entry.get("detail") or entry.get("message")
+        if text is None:
+            return None
+        cleaned = str(text).strip()
+        if not cleaned:
+            return None
+        step = str(entry.get("step_name") or "").strip()
+        return f"{step}: {cleaned}" if step else cleaned
+    if entry is None:
+        return None
+    cleaned = str(entry).strip()
+    return cleaned or None
+
+
 def _extract_job_error(raw: dict[str, Any]) -> str | None:
     if raw.get("error"):
         return _truncate(str(raw["error"]), 300)
@@ -74,14 +90,19 @@ def _extract_job_error(raw: dict[str, Any]) -> str | None:
         return _truncate(str(outputs["error"]), 300)
     if raw.get("status") == "failed":
         logs = raw.get("logs") or []
-        if logs:
-            last = logs[-1]
-            msg = last.get("message") if isinstance(last, dict) else str(last)
-            return _truncate(str(msg), 300)
+        for entry in reversed(logs):
+            msg = _extract_log_text(entry)
+            if msg:
+                return _truncate(msg, 300)
     return None
 
 
-def project_job(raw: dict[str, Any], *, include_logs: bool = False) -> dict[str, Any]:
+def project_job(
+    raw: dict[str, Any],
+    *,
+    include_logs: bool = False,
+    include_failed_logs: bool = True,
+) -> dict[str, Any]:
     outputs = raw.get("outputs") if isinstance(raw.get("outputs"), dict) else {}
     status = str(raw.get("status") or "")
     result: dict[str, Any] = {
@@ -96,12 +117,13 @@ def project_job(raw: dict[str, Any], *, include_logs: bool = False) -> dict[str,
         "published_urls": _extract_published_urls(outputs),
         "error": _extract_job_error(raw),
     }
-    if include_logs or status == "failed":
+    if include_logs or (include_failed_logs and status == "failed"):
         raw_logs = raw.get("logs") if isinstance(raw.get("logs"), list) else []
         recent = []
         for entry in raw_logs[-3:]:
-            text = entry.get("message") if isinstance(entry, dict) else str(entry)
-            recent.append(_truncate(str(text), 240))
+            text = _extract_log_text(entry)
+            if text:
+                recent.append(_truncate(text, 240))
         result["recent_logs"] = recent
     return result
 

@@ -28,7 +28,8 @@ def _is_distribution_done(raw: dict[str, Any]) -> bool:
         if str(tr.get("status") or "") in _ACTIVE_DIST_STATUSES:
             return False
     for dl in raw.get("deliveries") or []:
-        if str(dl.get("status") or "") in _ACTIVE_DIST_STATUSES:
+        status = str(dl.get("status") or "")
+        if status in _ACTIVE_DIST_STATUSES or (status == "ready" and bool(dl.get("auto_publish"))):
             return False
     return True
 
@@ -37,12 +38,13 @@ async def _wait_for_run(
     client: StoryAutogenClient,
     run_id: str,
     *,
-    timeout_seconds: float,
+    timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
+    resolved_timeout = client.config.wait_timeout if timeout_seconds is None else timeout_seconds
     raw, timed_out = await wait_until(
         lambda: client.get(f"/api/story-studio/runs/{run_id}"),
         lambda r: str(r.get("status") or "") not in _ACTIVE_RUN_STATUSES,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=resolved_timeout,
         poll_interval=client.config.poll_interval,
     )
     out = {"ok": True, **project_studio_run(raw), "timed_out": timed_out}
@@ -56,15 +58,16 @@ async def _wait_for_distribution(
     run_id: str,
     draft_version: int,
     *,
-    timeout_seconds: float,
+    timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
+    resolved_timeout = client.config.wait_timeout if timeout_seconds is None else timeout_seconds
     raw, timed_out = await wait_until(
         lambda: client.get(
             f"/api/story-studio/runs/{run_id}/distribution",
             params={"draft_version": draft_version},
         ),
         _is_distribution_done,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=resolved_timeout,
         poll_interval=client.config.poll_interval,
     )
     out = {"ok": True, **project_studio_distribution(raw), "timed_out": timed_out}
@@ -89,7 +92,7 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         brief: str,
         target_words: int = 3000,
         wait: bool = False,
-        timeout_seconds: int = 240,
+        timeout_seconds: int | None = None,
         request_id: str = "",
     ) -> dict[str, Any]:
         """Start a new English master Story Studio run. Set wait=true to poll server-side."""
@@ -104,7 +107,14 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
             )
             if not wait:
                 return {"ok": True, **project_studio_run_list_item(created)}
-            return await _wait_for_run(client, created["id"], timeout_seconds=timeout_seconds)
+            run_id = created.get("id") if isinstance(created, dict) else None
+            if not run_id:
+                return {
+                    "ok": False,
+                    "error_code": "upstream_error",
+                    "message": "Backend did not return a run id for studio_start_run.",
+                }
+            return await _wait_for_run(client, str(run_id), timeout_seconds=timeout_seconds)
         except McpApiError as exc:
             return exc.to_dict()
 
@@ -112,7 +122,7 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
     async def studio_get_run(
         run_id: str,
         wait: bool = False,
-        timeout_seconds: int = 240,
+        timeout_seconds: int | None = None,
     ) -> dict[str, Any]:
         """Get compact Story Studio run status, hook, and word counts (omits full body)."""
         try:
@@ -143,7 +153,7 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         action: Literal["save_hook", "revise", "approve", "finalize"],
         text: str = "",
         wait: bool = False,
-        timeout_seconds: int = 240,
+        timeout_seconds: int | None = None,
         request_id: str = "",
     ) -> dict[str, Any]:
         """Edit hook, request revision, approve, or finalize a Story Studio run."""
@@ -178,7 +188,7 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         translation_account_id: str,
         action: Literal["translate", "translate_publish"] = "translate_publish",
         wait: bool = False,
-        timeout_seconds: int = 240,
+        timeout_seconds: int | None = None,
         request_id: str = "",
     ) -> dict[str, Any]:
         """Submit a finalized Story Studio version for translation and optional publishing."""
@@ -204,7 +214,7 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         run_id: str,
         draft_version: int,
         wait: bool = False,
-        timeout_seconds: int = 240,
+        timeout_seconds: int | None = None,
     ) -> dict[str, Any]:
         """Get compact translation and per-site delivery statuses (flags publish_unknown)."""
         try:
@@ -256,6 +266,8 @@ def register_studio_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
 
         try:
             res = await client.post_json(path, payload)
+            if target_type == "run" and isinstance(res, dict):
+                res = project_studio_run_list_item(res)
             return {"ok": True, "target_type": target_type, "target_id": target_id, "action": action, "result": res}
         except McpApiError as exc:
             return exc.to_dict()

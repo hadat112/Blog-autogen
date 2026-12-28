@@ -15,13 +15,14 @@ async def _wait_for_job(
     client: StoryAutogenClient,
     job_id: str,
     *,
-    timeout_seconds: float,
+    timeout_seconds: float | None = None,
     include_logs: bool = False,
 ) -> dict[str, Any]:
+    resolved_timeout = client.config.wait_timeout if timeout_seconds is None else timeout_seconds
     raw, timed_out = await wait_until(
         lambda: client.get(f"/jobs/{job_id}"),
         lambda job: str(job.get("status") or "") in _TERMINAL_JOB_STATUSES,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=resolved_timeout,
         poll_interval=client.config.poll_interval,
     )
     out = {"ok": True, **project_job(raw, include_logs=include_logs), "timed_out": timed_out}
@@ -39,7 +40,7 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         use_proxy: bool = False,
         use_enrichment: bool = False,
         wait: bool = False,
-        timeout_seconds: int = 180,
+        timeout_seconds: int | None = None,
     ) -> dict[str, Any]:
         """Run V1/V2 article workflow from a source URL. Set wait=true to poll server-side."""
         try:
@@ -55,7 +56,14 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
             )
             if not wait:
                 return {"ok": True, **created}
-            return await _wait_for_job(client, created["job_id"], timeout_seconds=timeout_seconds)
+            job_id = created.get("job_id") if isinstance(created, dict) else None
+            if not job_id:
+                return {
+                    "ok": False,
+                    "error_code": "upstream_error",
+                    "message": "Backend did not return a job_id for article_run_url.",
+                }
+            return await _wait_for_job(client, str(job_id), timeout_seconds=timeout_seconds)
         except McpApiError as exc:
             return exc.to_dict()
 
@@ -67,7 +75,7 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         mode: Literal["v1", "v2"] = "v1",
         image_url: str = "",
         wait: bool = False,
-        timeout_seconds: int = 180,
+        timeout_seconds: int | None = None,
     ) -> dict[str, Any]:
         """Run V1/V2 article workflow from direct title and plain text content."""
         try:
@@ -83,7 +91,14 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
             )
             if not wait:
                 return {"ok": True, **created}
-            return await _wait_for_job(client, created["job_id"], timeout_seconds=timeout_seconds)
+            job_id = created.get("job_id") if isinstance(created, dict) else None
+            if not job_id:
+                return {
+                    "ok": False,
+                    "error_code": "upstream_error",
+                    "message": "Backend did not return a job_id for article_run_text.",
+                }
+            return await _wait_for_job(client, str(job_id), timeout_seconds=timeout_seconds)
         except McpApiError as exc:
             return exc.to_dict()
 
@@ -91,7 +106,7 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
     async def article_get_job(
         job_id: str,
         wait: bool = False,
-        timeout_seconds: int = 180,
+        timeout_seconds: int | None = None,
         include_logs: bool = False,
     ) -> dict[str, Any]:
         """Get compact status and published URLs for an article job."""
@@ -118,7 +133,10 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
                 "/jobs",
                 params={"status_group": status_group, "page": max(1, int(page)), "page_size": capped_size},
             )
-            items = [project_job(item, include_logs=False) for item in (data.get("items") or [])]
+            items = [
+                project_job(item, include_logs=False, include_failed_logs=False)
+                for item in (data.get("items") or [])
+            ]
             return {
                 "ok": True,
                 "total": data.get("total", len(items)),
@@ -134,7 +152,7 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
         job_id: str,
         action: Literal["cancel", "retry"],
         wait: bool = False,
-        timeout_seconds: int = 180,
+        timeout_seconds: int | None = None,
     ) -> dict[str, Any]:
         """Cancel a running job or retry a failed/cancelled article job."""
         try:
@@ -144,6 +162,13 @@ def register_article_tools(mcp: MCPServer, client: StoryAutogenClient) -> None:
             created = await client.post_json(f"/article-workflows/{job_id}/retry")
             if not wait:
                 return {"ok": True, **created}
-            return await _wait_for_job(client, created["job_id"], timeout_seconds=timeout_seconds)
+            retry_job_id = created.get("job_id") if isinstance(created, dict) else None
+            if not retry_job_id:
+                return {
+                    "ok": False,
+                    "error_code": "upstream_error",
+                    "message": "Backend did not return a job_id for article_manage_job retry.",
+                }
+            return await _wait_for_job(client, str(retry_job_id), timeout_seconds=timeout_seconds)
         except McpApiError as exc:
             return exc.to_dict()

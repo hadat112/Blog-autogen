@@ -190,15 +190,26 @@ def test_article_get_job_list_jobs_and_errors():
                 "pipeline_id": "p1",
                 "pipeline_name": "Czech Blog",
                 "progress": 40,
-                "logs": [{"message": "step 1"}, {"message": "step 2"}],
+                "logs": [
+                    {"timestamp": "2026-12-28T00:00:01Z", "step_name": "fetch", "progress": 20, "detail": "step 1", "event": "step"},
+                    {"timestamp": "2026-12-28T00:00:02Z", "step_name": "rewrite", "progress": 40, "detail": "step 2", "event": "step"},
+                ],
             })
         if request.method == "GET" and request.url.path == "/jobs":
             captured_params.update(dict(request.url.params))
             return httpx.Response(200, json={
-                "total": 1,
+                "total": 2,
                 "page": 1,
                 "total_pages": 1,
-                "items": [{"id": "j-running", "status": "running", "workflow_type": "article_v2"}],
+                "items": [
+                    {"id": "j-running", "status": "running", "workflow_type": "article_v2"},
+                    {
+                        "id": "j-failed",
+                        "status": "failed",
+                        "workflow_type": "article_v1",
+                        "logs": [{"step_name": "publish", "detail": "WP 502"}],
+                    },
+                ],
             })
         if request.method == "GET" and request.url.path == "/jobs/missing":
             return httpx.Response(404, json={"detail": "Job not found"})
@@ -208,7 +219,7 @@ def test_article_get_job_list_jobs_and_errors():
 
     job = _call_tool(mcp, "article_get_job", {"job_id": "j-running", "include_logs": True})
     assert job["ok"] is True
-    assert job["recent_logs"] == ["step 1", "step 2"]
+    assert job["recent_logs"] == ["fetch: step 1", "rewrite: step 2"]
 
     timed_out_job = _call_tool(mcp, "article_get_job", {
         "job_id": "j-running",
@@ -225,8 +236,46 @@ def test_article_get_job_list_jobs_and_errors():
         "page_size": 100,
     })
     assert listed["ok"] is True
-    assert listed["total"] == 1
+    assert listed["total"] == 2
     assert captured_params == {"status_group": "history", "page": "1", "page_size": "25"}
+    failed_item = next(j for j in listed["jobs"] if j["job_id"] == "j-failed")
+    assert "recent_logs" not in failed_item
 
     err = _call_tool(mcp, "article_get_job", {"job_id": "missing"})
     assert err == {"ok": False, "error_code": "not_found", "message": "Job not found"}
+
+
+def test_article_wait_uses_config_wait_timeout_when_omitted():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/jobs/j-slow":
+            return httpx.Response(200, json={"id": "j-slow", "status": "running", "progress": 10})
+        return httpx.Response(404)
+
+    cfg = McpConfig(api_url="http://test.local", http_timeout=5.0, wait_timeout=0.0, poll_interval=0.01)
+    client = StoryAutogenClient(cfg, transport=httpx.MockTransport(handler))
+    mcp = MCPServer("test")
+    register_article_tools(mcp, client)
+
+    res = _call_tool(mcp, "article_get_job", {"job_id": "j-slow", "wait": True})
+    assert res["ok"] is True
+    assert res["timed_out"] is True
+    assert res["hint"] == TIMEOUT_HINT
+
+
+def test_article_wait_guards_missing_job_id_on_non_json_200():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, text="<html>ok</html>", headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    mcp = _build_mcp(handler)
+
+    for tool_name, args in (
+        ("article_run_url", {"pipeline_id": "p1", "source_url": "https://example.com", "wait": True}),
+        ("article_run_text", {"pipeline_id": "p1", "title": "T", "content": "C", "wait": True}),
+        ("article_manage_job", {"job_id": "j1", "action": "retry", "wait": True}),
+    ):
+        res = _call_tool(mcp, tool_name, args)
+        assert res["ok"] is False
+        assert res["error_code"] == "upstream_error"
+        assert "job_id" in res["message"]

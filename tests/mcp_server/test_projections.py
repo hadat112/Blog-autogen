@@ -81,13 +81,34 @@ def test_project_job_extracts_urls_and_caps_logs():
             "wordpress": {"url": "https://site.cz/post-1", "post_id": 42},
             "translated_content": "huge text " * 2000,
         },
-        "logs": ["log 1", "log 2", "log 3", "x" * 400],
+        "logs": [
+            {"timestamp": "2026-12-28T00:00:01Z", "step_name": "fetch", "progress": 10, "detail": "Fetched source", "event": "step"},
+            {"timestamp": "2026-12-28T00:00:02Z", "step_name": "translate", "progress": 50, "detail": None, "event": "step"},
+            {"timestamp": "2026-12-28T00:00:03Z", "step_name": "publish_wordpress", "progress": 80, "detail": "x" * 400, "event": "error"},
+        ],
     }
     projected = project_job(raw)
     assert projected["published_urls"] == {"wordpress": "https://site.cz/post-1"}
     assert "translated_content" not in str(projected)
-    assert len(projected["recent_logs"]) == 3
+    assert len(projected["recent_logs"]) == 2
+    assert projected["recent_logs"][0] == "fetch: Fetched source"
+    assert projected["recent_logs"][-1].startswith("publish_wordpress: ")
     assert len(projected["recent_logs"][-1]) <= 243
+    assert "None" not in projected["recent_logs"]
+    assert projected["error"] is not None
+    assert projected["error"].startswith("publish_wordpress: ")
+
+    empty_detail_failed = {
+        "id": "j2",
+        "status": "failed",
+        "logs": [{"timestamp": "2026-12-28T00:00:01Z", "step_name": "fetch", "progress": 10, "detail": None, "event": "error"}],
+    }
+    projected_empty = project_job(empty_detail_failed)
+    assert projected_empty["error"] is None
+    assert projected_empty["recent_logs"] == []
+
+    list_projected = project_job(raw, include_logs=False, include_failed_logs=False)
+    assert "recent_logs" not in list_projected
 
 
 def test_project_studio_run_omits_full_body_and_section_reader_works():
