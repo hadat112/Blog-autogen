@@ -9,6 +9,7 @@ MODULES = (
     'fastapi', 'uvicorn', 'requests', 'yaml', 'tqdm', 'sqlalchemy', 'multipart',
     'numpy', 'langgraph.graph', 'langgraph.checkpoint.sqlite',
     'opentelemetry.sdk.trace', 'opentelemetry.exporter.otlp.proto.http.trace_exporter',
+    'httpx', 'mcp.server.mcpserver',
 )
 
 
@@ -29,7 +30,7 @@ def verify_runtime(root: Path | None = None) -> Path:
             missing.append(f'{module}: {type(error).__name__}: {error}')
     if missing:
         raise RuntimeError('Dependencies are missing or incompatible. Run the installer again.\n' + '\n'.join(missing))
-    for name in ('app/api/main.py', 'studio_worker/worker.py', 'frontend/dist/index.html', 'pyproject.toml'):
+    for name in ('app/api/main.py', 'studio_worker/worker.py', 'mcp_server/server.py', 'frontend/dist/index.html', 'pyproject.toml'):
         if not (root / name).is_file():
             raise RuntimeError(f'Release file missing: {name}. Extract the complete release into one folder.')
     return root

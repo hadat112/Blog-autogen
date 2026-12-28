@@ -302,9 +302,9 @@ pnpm exec playwright test story-studio.spec.ts
 
 ## 🔌 Local MCP Server
 
-Story Autogen exposes a local **stdio** Model Context Protocol server (`python -m mcp_server`) with 17 tools covering discovery, V1/V2 article workflows, and Story Studio runs/distribution. Start the local Story Autogen backend (`./dev.sh` or `uv run uvicorn app.main:app`) before invoking tools.
+Story Autogen exposes a local **stdio** Model Context Protocol server (`python -m mcp_server`) with 17 tools covering discovery, V1/V2 article workflows, and Story Studio runs/distribution. Start the local Story Autogen backend (`./dev.sh`, `uv run uvicorn app.api.main:app`, or the packaged release app) before invoking tools.
 
-Add to your MCP client's `mcp_config.json`:
+Add to your MCP client's `mcp_config.json` (source/dev checkout):
 
 ```json
 {
@@ -319,6 +319,23 @@ Add to your MCP client's `mcp_config.json`:
         "-m",
         "mcp_server"
       ],
+      "env": {
+        "STORY_AUTOGEN_API_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}
+```
+
+For an extracted **release build** (no `uv` required), point `command` directly at the release folder's `.venv` Python (`<release-dir>/.venv/bin/python` on Mac or `<release-dir>\.venv\Scripts\python.exe` on Windows) with `"cwd": "<release-dir>"` and `"args": ["-m", "mcp_server"]`:
+
+```json
+{
+  "mcpServers": {
+    "story-autogen": {
+      "command": "/path/to/StoryAutogen-Mac-vX.Y.Z/.venv/bin/python",
+      "args": ["-m", "mcp_server"],
+      "cwd": "/path/to/StoryAutogen-Mac-vX.Y.Z",
       "env": {
         "STORY_AUTOGEN_API_URL": "http://127.0.0.1:8000"
       }

@@ -87,7 +87,7 @@ def main() -> int:
         for target, name in names.items():
             folder = staging / name
             folder.mkdir()
-            for directory in ('app', 'studio_worker', 'config'):
+            for directory in ('app', 'studio_worker', 'mcp_server', 'config'):
                 shutil.copytree(ROOT / directory, folder / directory, ignore=ignore_private)
             shutil.copytree(ROOT / 'frontend/dist', folder / 'frontend/dist', ignore=ignore_private)
             for filename in ('README.md', 'prompts.txt', 'pyproject.toml', '.python-version'):
