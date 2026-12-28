@@ -1,54 +1,32 @@
 ---
 name: xt-daily-workflow
-description: End-to-end daily story reup and Facebook scheduling workflow in xt-work (reading pages.json/settings.json/daily index, reupping WordPress via Story Autogen API or story-wordpress, translating captions_i18n, and generating schedule.md + posting.html).
+description: Prepare daily story reups, localized captions, and a manual Facebook posting schedule for xt-work. Supports the full day or an individual stage.
 ---
 
-# XT Daily Workflow (`xt-work`)
+# XT Daily Workflow
 
-Use this single skill when running or troubleshooting the daily story workflow in `xt-work`.
+Run from the `xt-work` root. Use the date and stages the user requested. A schedule-only request generates the schedule and console. A caption-only request uses the existing schedule or generates one if missing, then prepares the needed captions and console. Run WordPress reups only when the user requests them. Continue through the authorized batch without per-story confirmation.
 
-## Unattended Execution Rules
+## Prepare the schedule
 
-- **Never pause for confirmation** between stories or pipelines. Run end-to-end autonomously.
-- Keep `batch_run.py` commands prefix-matchable (no `$()`, backticks, `&&`, or pipes) so IDE "Always allow" rules apply automatically.
+Use `pages.json` for active pages, `settings_store.load_settings` for scheduling defaults and country mappings, and `daily/<date>/index.json` for stories, destinations and receipts. `manager.py` maintains the day inputs. Run `python3 schedule.py generate --date <date>`. This preserves posting progress unless `--reset` is supplied. Run `python3 build_html.py --date <date> --missing-captions` for the exact missing article/language pairs in the schedule.
 
-## Data Sources (Single Source of Truth)
+## Reup to WordPress
 
-- `pages.json` (synced with `danh-sach-dang-bai.md`): Via & Page list (`via`, `code`, `country_code`, `country_name`, optional `page_name`, `image_slots`: `[]` or `["12", "17"]`, legacy `image_slot`, `active`, `note`). Managed via `manager.py` (`pages_store.py`).
-- `settings.json`: Scheduling `slots` (`00, 12, 17, 22`), `image_slots` (`12, 17`), `default_cta_en`, and `countries` map (`name`, `lang`, `lang_name`, `wp_keys`, `flag`, `cta`).
-- `daily/<YYYY-MM-DD>/`:
-  - `index.json`: daily articles (`id`, `link`, `has_image`, `image_source`, `caption_file`, `status`, `pipelines`, `published`).
-  - `captions/<id>.txt`: source captions (~1,500–2,000 words).
-  - `images/<id>.<ext>`: uploaded images for `has_image: true` articles.
+Prefer the local Story Autogen API at `http://127.0.0.1:8000`. Run the following commands directly so any existing IDE command approvals can apply.
 
-## Automated Execution Flow
+- Preview via `python3 .agents/skills/xt-daily-workflow/scripts/batch_run.py run-index daily/<date>/index.json --dry-run`. Add `--ids` or `--pipelines` to narrow the run. An article's explicit pipelines take precedence. If it has none, the runner uses the WordPress mappings of active pages. Resolve missing or ambiguous destinations before submission.
+- Run the same scope with `--wait` in place of `--dry-run`. The runner tracks jobs and receipts by pipeline. Caption preparation can proceed while WordPress jobs run.
+- Resume polling with `python3 .agents/skills/xt-daily-workflow/scripts/batch_run.py resume daily/<date>/.story-autogen-batch.state.json`. Use the same API endpoint. A live pending job or an unresolved delivery blocks a duplicate submission.
+- For `needs_verification`, check the backend job and WordPress before changing retry state. To save a verified post, use `batch_run.py reconcile <state-file> <story-id> <pipeline-id> --receipt <json-file>` with an actual WordPress `status` and `post_id` or `url`. Use `--confirmed-absent` only when checks confirm no pending job or existing post. Preserve draft and unknown statuses in reports.
 
-1. **Read inputs for the target date:**
-   - Load `settings.json` (`settings_store.load_settings`), `pages.json` (`pages_store.load_pages`), and `daily/<date>/index.json` (`daily_store.load_day`).
-   - Target languages come from `settings["countries"]` (active pages) and each article's `pipelines`.
+If the API is unavailable before submitting, or the user requests agent translation, use the installed `story-wordpress` skill for the authorized destinations. Consult the day's state and receipts first. If a prior API job or uncertain delivery could target the same site, resolve it before fallback. Map the destination explicitly if the local app and standalone skill use different IDs or names.
 
-2. **Reup links to WordPress (auto-select mode) & translate `captions_i18n`:**
-   - **Mode A — Local Story Autogen API (preferred when `http://127.0.0.1:8000` is running; 0 IDE WP translation tokens):**
-     1. Check active pipelines if needed:
-        `python3 .agents/skills/xt-daily-workflow/scripts/batch_run.py pipelines`
-     2. Submit & wait (skips entries already having `url` or `post_id` in `published`, saves `.story-autogen-batch.state.json`, atomically updates `index.json`):
-        `python3 .agents/skills/xt-daily-workflow/scripts/batch_run.py run-index daily/<date>/index.json --pipelines <comma-separated-names-or-codes> --wait`
-     3. If timed out/interrupted, resume without re-submitting:
-        `python3 .agents/skills/xt-daily-workflow/scripts/batch_run.py resume daily/<date>/.story-autogen-batch.state.json --wait`
-     4. Never rerun a job with `uncertain_deliveries`; report it for manual WordPress inspection.
-   - **Mode B — Standalone `story-wordpress` fallback (when Story Autogen backend is offline or agent translation is requested):**
-     - Follow `story-wordpress/SKILL.md` and `references/translation.md` (`translate_io.py extract`/`assemble`, grouping 3–4 target languages per `flash`/low-thinking subagent).
-     - When an article has both `daily/<date>/captions/<id>.txt` and a fetched WP body from the same story, translate **both** `caption` and the extracted WP `compact.json` inside the **same 3–4 language subagent** so character names, pronouns, and terminology stay consistent.
-     - If `index.json` has a local `image_source` (`images/...`), resolve it to `<root>/daily/<date>/<image_source>` and pass as `image_path`; never retry on `publish` exit `4`.
-   - **Caption translation rules (`daily/<date>/captions_i18n/<id>/<lang>.txt`):**
-     - Localize **character names, writing style, and locations** naturally for each target country.
-     - Preserve **full content and length** — do not shorten or omit any detail.
-     - Translate the **hook sentence verbatim** and **do NOT capitalize/all-caps the hook** (keep normal sentence casing).
-     - Skip translation when source language already matches the target language (copy `captions/<id>.txt` verbatim).
+Follow the standalone skill's translation and review instructions. Use the local image at `daily/<date>/<image_source>` when present. Record each resulting `post_id`, `url`, actual `status`, pipeline name and language immediately in the article's `published` mapping. Keep the existing language key for the first destination and use `pipeline:<id>` with `language_code` for additional destinations when the API ID is known. Leave the API `pipeline_id` unset if it could not be verified. For publish exit 4, record `status: needs_verification` for that destination and inspect WordPress before any retry. Preserve other articles and receipts when saving.
 
-3. **Generate schedule & HTML posting console:**
-   - Run `python3 schedule.py generate --date <YYYY-MM-DD>` (skips `active: false` pages, assigns `has_image` articles to all configured `image_slots`, balances collisions, carries `page_name`).
-   - Run `python3 build_html.py --date <YYYY-MM-DD>` (outputs `daily/<date>/posting.html`).
+## Prepare the captions and console
 
-4. **Manual user step (never automate Facebook login):**
-   - User manages inputs via `python3 manager.py` (`http://127.0.0.1:8765`) and schedules posts on Facebook using `posting.html`.
+- Fill the missing pairs from `--missing-captions` at `daily/<date>/captions_i18n/<article-id>/<lang>.txt`. Reuse existing translations that match the source. If the source already uses the target language, copy it verbatim.
+- Localize names, locations and style for the audience while preserving every story detail and the ending. Translate the full hook at the start and use ordinary sentence casing for the target language.
+- When translating the caption and WordPress body of the same story, share the per-language names, terms and forms of address. Where the host supports delegation, 3–4 languages can share a pass for short inputs. Reduce the group when working with long input or output.
+- Run `python3 build_html.py --date <date>`. Report the paths to `schedule.md` and `posting.html`, unresolved WordPress deliveries, and any remaining caption pairs. The console disables caption copying for missing translations. The user handles Facebook sign-in and posting.

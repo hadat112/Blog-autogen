@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import http.client
 import json
 import os
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -38,11 +40,15 @@ for _code, _names in LANG_ALIASES.items():
     for _name in _names:
         LANG_TO_CODE[_name] = _code
 
+XT_ROOT = Path(__file__).resolve().parents[4]
+
 TERMINAL_STATUSES = {"success", "failed", "cancelled"}
 
 
 class ApiError(RuntimeError):
-    pass
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _request_json(
@@ -65,10 +71,12 @@ def _request_json(
         body = exc.read().decode("utf-8", errors="replace")
         try:
             parsed = json.loads(body)
-            msg = parsed.get("message") or parsed.get("detail") or body
+            msg = (parsed.get("message") or parsed.get("detail") or body) if isinstance(parsed, dict) else body
         except ValueError:
             msg = body or exc.reason
-        raise ApiError(f"HTTP {exc.code} on {path}: {msg}") from exc
+        raise ApiError(f"HTTP {exc.code} on {path}: {msg}", exc.code) from exc
+    except (ValueError, UnicodeError) as exc:
+        raise ApiError(f"Invalid JSON response on {path}") from exc
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as exc:
         reason = getattr(exc, "reason", exc)
         raise ApiError(
@@ -101,57 +109,67 @@ def _is_eligible_default(pipeline: dict[str, Any]) -> bool:
 
 
 def resolve_pipelines(
-    all_pipelines: list[dict[str, Any]],
-    requested: list[str] | None,
+    all_pipelines: list[dict[str, Any]], requested: list[str],
 ) -> list[tuple[str, dict[str, Any]]]:
-    active = [p for p in all_pipelines if p.get("is_active", True)]
-    if not requested:
-        selected: list[tuple[str, dict[str, Any]]] = []
-        seen_codes: dict[str, str] = {}
-        for p in active:
-            if not _is_eligible_default(p):
-                continue
-            code = _lang_code_for_pipeline(p)
-            if code in seen_codes:
-                raise ApiError(
-                    f"Ambiguous active pipelines for language '{code}': "
-                    f"'{seen_codes[code]}' and '{p.get('name')}'. "
-                    "Pass --pipelines with explicit pipeline names or IDs."
-                )
-            seen_codes[code] = str(p.get("name") or p.get("id"))
-            selected.append((code, p))
-        return selected
-
-    by_id = {str(p.get("id") or ""): p for p in active}
-    by_name = {str(p.get("name") or "").strip().casefold(): p for p in active}
-    selected = []
-    seen_ids: set[str] = set()
+    eligible = [p for p in all_pipelines if _is_eligible_default(p)]
+    selected = {}
     for token in requested:
         key = token.strip()
         if not key:
             continue
         low = key.casefold()
-        match = by_id.get(key) or by_name.get(low)
-        if not match:
-            aliases = LANG_ALIASES.get(low, (low,))
-            candidates = [
-                p for p in active
-                if str(p.get("language") or "").strip().casefold() in aliases
-                or str(p.get("name") or "").strip().casefold() in aliases
-            ]
-            if len(candidates) > 1:
-                names = ", ".join(f"{c.get('name')} ({c.get('id')})" for c in candidates)
-                raise ApiError(f"Ambiguous pipeline '{token}'; matches: {names}. Specify exact name or ID.")
-            if len(candidates) == 1:
-                match = candidates[0]
-        if not match:
-            raise ApiError(f"Active pipeline not found for '{token}'")
-        pid = str(match["id"])
-        if pid not in seen_ids:
-            seen_ids.add(pid)
-            code = low if low in LANG_ALIASES else _lang_code_for_pipeline(match)
-            selected.append((code, match))
-    return selected
+        exact_ids = [p for p in eligible if str(p["id"]) == key]
+        names = [p for p in eligible if str(p.get("name", "")).strip().casefold() == low]
+        code = LANG_TO_CODE.get(low, low)
+        candidates = exact_ids or names or [p for p in eligible if _lang_code_for_pipeline(p) == code]
+        if len(candidates) > 1:
+            details = ", ".join(f"{p.get('name')} ({p['id']})" for p in candidates)
+            raise ApiError(f"Ambiguous pipeline '{key}': {details}. Specify a pipeline ID.")
+        if not candidates:
+            raise ApiError(f"Eligible WordPress pipeline not found for '{key}'")
+        match = candidates[0]
+        selected[str(match["id"])] = (_lang_code_for_pipeline(match), match)
+    return list(selected.values())
+
+
+def _page_targets(
+    pipelines: list[dict[str, Any]], allowed_ids: set[str] | None, data_root: Path | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    sys.path.insert(0, str(XT_ROOT))
+    try:
+        from pages_store import load_pages
+        from settings_store import load_settings
+    finally:
+        sys.path.pop(0)
+
+    data_root = data_root or XT_ROOT
+    settings = load_settings(data_root)
+    active_countries = {
+        page["country_code"] for page in load_pages(data_root) if page.get("active", True)
+    }
+    eligible = [p for p in pipelines if _is_eligible_default(p)]
+    targets = {}
+    for country in sorted(active_countries):
+        config = settings["countries"].get(country)
+        if not config:
+            raise ApiError(f"Missing country settings for active pages in {country}")
+        selectors = {str(key).strip().casefold() for key in config["wp_keys"]}
+        exact = [
+            p for p in eligible
+            if str(p["id"]).casefold() in selectors
+            or str(p.get("name", "")).strip().casefold() in selectors
+        ]
+        codes = {LANG_TO_CODE.get(key, key) for key in selectors}
+        matches = exact or [p for p in eligible if _lang_code_for_pipeline(p) in codes]
+        if allowed_ids is not None:
+            matches = [p for p in matches if str(p["id"]) in allowed_ids]
+        if not matches and allowed_ids is None:
+            raise ApiError(f"No eligible WordPress pipeline for active pages in {country}")
+        if len(matches) > 1 and allowed_ids is None:
+            raise ApiError(f"Ambiguous WordPress pipelines for {country}. Specify pipeline IDs.")
+        for p in matches:
+            targets[str(p["id"])] = (_lang_code_for_pipeline(p), p)
+    return list(targets.values())
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
@@ -186,7 +204,7 @@ def _extract_wp_receipt(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "post_id": post_id,
         "url": str(url) if url else None,
-        "wp_status": str(outputs.get("wp_status") or "publish"),
+        "wp_status": outputs.get("wp_status") or wp.get("status"),
         "warnings": warnings,
         "uncertain_deliveries": uncertain if isinstance(uncertain, list) else [],
         "failed_step": outputs.get("failed_step"),
@@ -214,26 +232,80 @@ def _has_published_receipt(entry: Any) -> bool:
     return isinstance(entry, dict) and bool(entry.get("url") or entry.get("post_id"))
 
 
-def _merge_publication_into_index(
-    index_path: Path,
-    item_id: str,
-    code: str,
-    receipt_record: dict[str, Any],
-    expected_codes: list[str] | None,
-) -> None:
+def _target_receipt(published: dict, target: dict) -> dict:
+    pipeline_id = str(target["pipeline_id"])
+    pipeline_name = str(target["pipeline_name"]).strip().casefold()
+    for key, entry in published.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("pipeline_id") is not None:
+            if str(entry["pipeline_id"]) == pipeline_id:
+                return entry
+        elif key == target.get("code") or target.get("code") is None:
+            legacy_name = str(entry.get("pipeline") or "").strip().casefold()
+            if legacy_name and legacy_name == pipeline_name and target.get("unique_name", True):
+                return entry
+            if not legacy_name and target.get("unique_code") and key == target["code"]:
+                return entry
+    return {}
+
+
+def _merge_publication_into_index(index_path: Path, entry: dict, record: dict) -> None:
     items = json.loads(index_path.read_text(encoding="utf-8"))
     for item in items:
-        if str(item.get("id") or "") != item_id:
+        if str(item.get("id") or "") != entry["item_id"]:
             continue
-        if not isinstance(item.get("published"), dict):
-            item["published"] = {}
-        item["published"][code] = receipt_record
-        if expected_codes and all(_has_published_receipt(item["published"].get(c)) for c in expected_codes):
-            item["status"] = "done"
+        published = item.get("published")
+        if not isinstance(published, dict):
+            published = item["published"] = {}
+        code = entry["code"]
+        existing = _target_receipt(published, entry)
+        existing_key = next((key for key, value in published.items() if existing and value is existing), None)
+        key = existing_key or (f"pipeline:{entry['pipeline_id']}" if published.get(code) else code)
+        published[key] = record
+
+        expected = entry.get("expected_targets")
+        if expected:
+            complete = all(_completed(_target_receipt(published, target)) for target in expected)
         else:
-            item["status"] = "partial"
-        break
-    atomic_write_json(index_path, items)
+            legacy_codes = entry.get("expected_codes") or []
+            complete = bool(legacy_codes) and all(_completed(published.get(c)) for c in legacy_codes)
+        item["status"] = "done" if complete else "partial"
+        atomic_write_json(index_path, items)
+        return
+
+
+def _completed(receipt: dict | None) -> bool:
+    return _has_published_receipt(receipt) and not receipt.get("needs_verification") and receipt.get("status") not in ("needs_verification", "unknown")
+
+
+def _pair(entry: dict) -> tuple[str, str]:
+    return str(entry["item_id"]), str(entry["pipeline_id"])
+
+
+@contextmanager
+def _state_lock(state_path: Path):
+    with state_path.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ApiError(f"Batch already running for {state_path.parent}") from None
+        yield
+
+
+def _load_state(state_path: Path, index_path: Path, api_url: str) -> dict:
+    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    saved_index = state.get("index_path")
+    if saved_index and Path(saved_index).resolve() != index_path:
+        raise ApiError("The saved batch belongs to a different index")
+    saved_api = state.get("api_url")
+    if saved_api and saved_api.rstrip("/") != api_url.rstrip("/"):
+        raise ApiError(f"The saved batch belongs to {saved_api}")
+    state.setdefault("pending_jobs", [])
+    state.setdefault("uncertain_jobs", [])
+    state["index_path"] = str(index_path)
+    state["api_url"] = api_url
+    return state
 
 
 def _fetch_active_job_ids(api_url: str) -> set[str]:
@@ -252,93 +324,56 @@ def _fetch_active_job_ids(api_url: str) -> set[str]:
 
 
 def _poll_jobs(
-    api_url: str,
-    index_path: Path,
-    state_path: Path,
-    entries: list[dict[str, Any]],
-    *,
-    timeout: float,
-    poll_interval: float,
+    api_url: str, index_path: Path, state_path: Path, state: dict, *,
+    timeout: float, poll_interval: float,
 ) -> dict[str, Any]:
     deadline = time.monotonic() + max(1.0, float(timeout))
-    remaining = list(entries)
-    succeeded: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
+    succeeded = []
+    failed = []
     poll_errors = 0
-
-    while remaining and time.monotonic() < deadline:
+    while state["pending_jobs"] and time.monotonic() < deadline:
         try:
-            active_ids = _fetch_active_job_ids(api_url)
+            active = _fetch_active_job_ids(api_url)
+            for entry in list(state["pending_jobs"]):
+                if entry["job_id"] in active:
+                    continue
+                job = _request_json(api_url, "GET", f"/jobs/{entry['job_id']}")
+                status = str(job.get("status") or "")
+                if status not in TERMINAL_STATUSES:
+                    continue
+                receipt = _extract_wp_receipt(job)
+                has_receipt = _has_published_receipt(receipt)
+                uncertain = bool(receipt["uncertain_deliveries"]) or not has_receipt
+                if has_receipt:
+                    _merge_publication_into_index(index_path, entry, {
+                        "pipeline_id": entry["pipeline_id"], "pipeline": entry["pipeline_name"],
+                        "language": entry["language"], "language_code": entry["code"],
+                        "post_id": receipt["post_id"], "url": receipt["url"],
+                        "status": receipt["wp_status"] or "unknown",
+                        "warnings": receipt["warnings"], "needs_verification": uncertain,
+                    })
+                result = {
+                    "id": entry["item_id"], "code": entry["code"], "job_id": entry["job_id"],
+                    "status": status, "failed_step": receipt["failed_step"],
+                    "error": _extract_job_error(job), "wp_url": receipt["url"],
+                    "uncertain_deliveries": receipt["uncertain_deliveries"],
+                }
+                if uncertain:
+                    state["uncertain_jobs"].append({**entry, **result, "reason": "Verify existing delivery"})
+                if status == "success" and not uncertain:
+                    succeeded.append(result)
+                else:
+                    failed.append(result)
+                state["pending_jobs"].remove(entry)
+                atomic_write_json(state_path, state)
             poll_errors = 0
         except ApiError:
             poll_errors += 1
             if poll_errors >= 5:
                 raise
-            time.sleep(min(poll_interval, max(0.1, deadline - time.monotonic())))
-            continue
-
-        still_running: list[dict[str, Any]] = []
-        for entry in remaining:
-            if entry["job_id"] in active_ids:
-                still_running.append(entry)
-                continue
-
-            job = _request_json(api_url, "GET", f"/jobs/{entry['job_id']}")
-            status = str(job.get("status") or "")
-            if status not in TERMINAL_STATUSES:
-                still_running.append(entry)
-                continue
-
-            receipt = _extract_wp_receipt(job)
-            if status == "success" or receipt["url"] or receipt["post_id"]:
-                record = {
-                    "pipeline": entry["pipeline_name"],
-                    "language": entry["language"],
-                    "post_id": receipt["post_id"],
-                    "url": receipt["url"],
-                    "status": receipt["wp_status"],
-                    "warnings": receipt["warnings"],
-                }
-                _merge_publication_into_index(
-                    index_path,
-                    entry["item_id"],
-                    entry["code"],
-                    record,
-                    entry.get("expected_codes"),
-                )
-            if status == "success":
-                succeeded.append({
-                    "id": entry["item_id"],
-                    "code": entry["code"],
-                    "job_id": entry["job_id"],
-                    "url": receipt["url"],
-                    "uncertain_deliveries": receipt["uncertain_deliveries"],
-                })
-            else:
-                failed.append({
-                    "id": entry["item_id"],
-                    "code": entry["code"],
-                    "job_id": entry["job_id"],
-                    "status": status,
-                    "failed_step": receipt["failed_step"],
-                    "error": _extract_job_error(job),
-                    "wp_url": receipt["url"],
-                    "uncertain_deliveries": receipt["uncertain_deliveries"],
-                })
-
-        remaining = still_running
-        atomic_write_json(state_path, {
-            "index_path": str(index_path),
-            "pending_jobs": remaining,
-        })
-        if remaining and time.monotonic() < deadline:
-            time.sleep(min(poll_interval, max(0.1, deadline - time.monotonic())))
-
-    return {
-        "succeeded": succeeded,
-        "failed": failed,
-        "timed_out": [{"id": j["item_id"], "code": j["code"], "job_id": j["job_id"]} for j in remaining],
-    }
+        if state["pending_jobs"] and time.monotonic() < deadline:
+            time.sleep(min(max(0.0, poll_interval), max(0.0, deadline - time.monotonic())))
+    return {"succeeded": len(succeeded), "failed": failed, "timed_out": state["pending_jobs"]}
 
 
 def cmd_pipelines(api_url: str) -> int:
@@ -361,154 +396,206 @@ def cmd_pipelines(api_url: str) -> int:
     return 0
 
 
+def _plan_submissions(args, items: list, pipelines: list, state: dict) -> dict:
+    requested = [token for token in args.pipelines.split(",") if token.strip()]
+    allowed_ids = {str(p["id"]) for _, p in resolve_pipelines(pipelines, requested)} if requested else None
+    wanted_ids = {x.strip() for x in args.ids.split(",") if x.strip()}
+    pending_pairs = {_pair(entry) for entry in state["pending_jobs"]}
+    uncertain_pairs = {_pair(entry) for entry in state["uncertain_jobs"]}
+    jobs, blocked = [], []
+    skipped = 0
+    seen = set()
+    defaults = None
+    for item in items:
+        item_id = str(item.get("id") or "")
+        link = str(item.get("link") or "").strip()
+        if not link or (wanted_ids and item_id not in wanted_ids):
+            continue
+        if not item_id:
+            raise ApiError("Each story with a source link needs an ID")
+        tokens = item.get("pipelines") or []
+        if tokens:
+            if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
+                raise ApiError(f"Invalid pipelines list for story {item_id}")
+            scoped = resolve_pipelines(pipelines, tokens)
+        else:
+            if defaults is None:
+                defaults = _page_targets(pipelines, allowed_ids)
+            scoped = defaults
+
+        targets = []
+        for code, pipeline in scoped:
+            name = str(pipeline.get("name") or "")
+            targets.append({
+                "item_id": item_id, "link": link, "code": code,
+                "pipeline_id": pipeline["id"], "pipeline_name": name,
+                "language": pipeline.get("language", ""),
+                "unique_name": sum(
+                    str(p.get("name") or "").strip().casefold() == name.strip().casefold()
+                    for p in pipelines
+                ) == 1,
+                "unique_code": sum(_lang_code_for_pipeline(p) == code for p in pipelines) == 1,
+            })
+        expected = [
+            {key: target[key] for key in ("pipeline_id", "pipeline_name", "code", "unique_name", "unique_code")}
+            for target in targets
+        ] if tokens or allowed_ids is None else None
+        published = item.get("published") or {}
+        if not isinstance(published, dict):
+            raise ApiError(f"Invalid published field for story {item_id}")
+        for target in targets:
+            pair = _pair(target)
+            if pair in seen or (allowed_ids is not None and pair[1] not in allowed_ids):
+                continue
+            seen.add(pair)
+            if pair in pending_pairs:
+                continue
+            existing = _target_receipt(published, target)
+            if existing.get("needs_verification") or existing.get("status") == "needs_verification":
+                blocked.append({**target, "reason": "Verify existing delivery before retrying"})
+                continue
+            if _has_published_receipt(existing):
+                skipped += 1
+                continue
+            code = target["code"]
+            legacy = published.get(code)
+            ambiguous_legacy = False
+            if _has_published_receipt(legacy) and not legacy.get("pipeline_id"):
+                legacy_name = str(legacy.get("pipeline") or "").strip().casefold()
+                language_matches = [p for p in pipelines if _lang_code_for_pipeline(p) == code]
+                named = [
+                    p for p in language_matches
+                    if str(p.get("name") or "").strip().casefold() == legacy_name
+                ]
+                known_other = bool(legacy_name) and len(named) == 1 and str(named[0]["id"]) != pair[1]
+                ambiguous_legacy = not known_other
+            legacy_uncertain = (
+                isinstance(legacy, dict) and not legacy.get("pipeline_id")
+                and legacy.get("status") == "needs_verification"
+            )
+            if pair in uncertain_pairs or legacy_uncertain or ambiguous_legacy:
+                blocked.append({**target, "reason": "Verify existing delivery before retrying"})
+                continue
+            jobs.append({**target, "expected_targets": expected})
+    return {"jobs": jobs, "blocked": blocked, "skipped": skipped}
+
+
+def _submit_jobs(args, jobs: list, state_path: Path, state: dict) -> tuple[int, list]:
+    submitted = 0
+    errors = []
+    for entry in jobs:
+        marker = {**entry, "reason": "Submission did not return a verified job ID"}
+        state["uncertain_jobs"].append(marker)
+        atomic_write_json(state_path, state)
+        try:
+            response = _request_json(args.api_url, "POST", "/article-workflows/run", {
+                "pipeline_id": entry["pipeline_id"], "source_url": entry["link"], "mode": args.mode,
+            })
+            job_id = response.get("job_id") if isinstance(response, dict) else None
+            if not job_id:
+                raise ApiError("Missing job ID in submit response")
+        except ApiError as exc:
+            errors.append({**entry, "error": str(exc)})
+            marker["reason"] = str(exc)
+            if exc.status_code in (400, 401, 403, 404, 405, 422):
+                state["uncertain_jobs"].remove(marker)
+        else:
+            state["uncertain_jobs"].remove(marker)
+            state["pending_jobs"].append({**entry, "job_id": str(job_id)})
+            submitted += 1
+        atomic_write_json(state_path, state)
+    return submitted, errors
+
+
+def _batch_result(args, index_path: Path, state_path: Path, state: dict, **summary) -> int:
+    result = {"succeeded": 0, "failed": [], "timed_out": []}
+    if args.wait and state["pending_jobs"]:
+        result = _poll_jobs(
+            args.api_url, index_path, state_path, state,
+            timeout=args.timeout, poll_interval=args.poll_interval,
+        )
+    ok = not (
+        result["failed"] or result["timed_out"] or state["uncertain_jobs"]
+        or summary.get("submit_errors") or summary.get("blocked")
+    )
+    print(json.dumps({
+        "ok": ok, **summary, **result,
+        "pending_jobs": state["pending_jobs"], "needs_verification": state["uncertain_jobs"],
+        "state_file": str(state_path) if state_path.exists() else None,
+    }, ensure_ascii=False, indent=2))
+    return 0 if ok else 1
+
+
 def cmd_run_index(args: argparse.Namespace) -> int:
     index_path = Path(args.index_path).expanduser().resolve()
     if not index_path.is_file():
         raise ApiError(f"Index file not found: {index_path}")
+    state_path = index_path.parent / ".story-autogen-batch.state.json"
 
-    items = json.loads(index_path.read_text(encoding="utf-8"))
-    if not isinstance(items, list):
-        raise ApiError("index.json must be a JSON list of story items")
-
-    all_pipelines = _request_json(args.api_url, "GET", "/pipelines")
-    requested_tokens = [x.strip() for x in args.pipelines.split(",") if x.strip()] if args.pipelines else None
-    global_targets = resolve_pipelines(all_pipelines, requested_tokens) if requested_tokens else None
-    wanted_ids = {x.strip() for x in args.ids.split(",") if x.strip()} if args.ids else None
-
-    pending_submissions: list[dict[str, Any]] = []
-    seen_pairs: set[tuple[str, str]] = set()
-    skipped = 0
-
-    for item in items:
-        item_id = str(item.get("id") or "")
-        if wanted_ids and item_id not in wanted_ids:
-            continue
-        link = str(item.get("link") or "").strip()
-        if not link:
-            continue
-
-        item_tokens = item.get("pipelines") or None
-        if global_targets is not None:
-            targets = global_targets
-            expected_codes = (
-                [c for c, _ in resolve_pipelines(all_pipelines, item_tokens)]
-                if item_tokens
-                else None
-            )
-        else:
-            targets = resolve_pipelines(all_pipelines, item_tokens)
-            expected_codes = [c for c, _ in targets]
-
-        published = item.get("published") if isinstance(item.get("published"), dict) else {}
-        for code, pipeline in targets:
-            if (item_id, code) in seen_pairs:
-                continue
-            seen_pairs.add((item_id, code))
-            if _has_published_receipt(published.get(code)):
-                skipped += 1
-                continue
-            pending_submissions.append({
-                "item_id": item_id,
-                "code": code,
-                "pipeline_id": pipeline["id"],
-                "pipeline_name": pipeline["name"],
-                "language": pipeline["language"],
-                "link": link,
-                "expected_codes": expected_codes,
-            })
+    def plan(state):
+        items = json.loads(index_path.read_text(encoding="utf-8"))
+        if not isinstance(items, list):
+            raise ApiError("index.json must be a JSON list of story items")
+        pipelines = _request_json(args.api_url, "GET", "/pipelines")
+        return _plan_submissions(args, items, pipelines, state)
 
     if args.dry_run:
-        preview = [
-            {"id": p["item_id"], "code": p["code"], "pipeline": p["pipeline_name"], "link": p["link"]}
-            for p in pending_submissions
-        ]
-        print(json.dumps({"ok": True, "dry_run": True, "skipped": skipped, "pending": len(preview), "jobs": preview}, ensure_ascii=False, indent=2))
-        return 0
-
-    state_path = index_path.parent / ".story-autogen-batch.state.json"
-    active_jobs: list[dict[str, Any]] = []
-    submit_errors: list[dict[str, Any]] = []
-
-    for sub in pending_submissions:
-        try:
-            created = _request_json(
-                args.api_url,
-                "POST",
-                "/article-workflows/run",
-                {
-                    "pipeline_id": sub["pipeline_id"],
-                    "source_url": sub["link"],
-                    "mode": args.mode,
-                },
-            )
-            active_jobs.append({**sub, "job_id": created["job_id"]})
-            atomic_write_json(state_path, {"index_path": str(index_path), "pending_jobs": active_jobs})
-        except ApiError as exc:
-            submit_errors.append({
-                "id": sub["item_id"],
-                "code": sub["code"],
-                "pipeline": sub["pipeline_name"],
-                "error": str(exc),
-            })
-
-    if not args.wait or not active_jobs:
+        state = _load_state(state_path, index_path, args.api_url)
+        preview = plan(state)
+        ok = not (preview["blocked"] or state["uncertain_jobs"])
         print(json.dumps({
-            "ok": len(submit_errors) == 0,
-            "skipped": skipped,
-            "submitted": len(active_jobs),
-            "submit_errors": submit_errors,
-            "state_file": str(state_path) if active_jobs else None,
-            "job_ids": [{"id": j["item_id"], "code": j["code"], "job_id": j["job_id"]} for j in active_jobs],
+            "ok": ok, "dry_run": True, **preview, "pending": len(preview["jobs"]),
+            "pending_jobs": state["pending_jobs"], "needs_verification": state["uncertain_jobs"],
         }, ensure_ascii=False, indent=2))
-        return 0 if not submit_errors else 1
+        return 0 if ok else 1
 
-    res = _poll_jobs(
-        args.api_url,
-        index_path,
-        state_path,
-        active_jobs,
-        timeout=args.timeout,
-        poll_interval=args.poll_interval,
-    )
-    ok = not res["failed"] and not submit_errors and not res["timed_out"]
-    print(json.dumps({
-        "ok": ok,
-        "skipped": skipped,
-        "submitted": len(active_jobs),
-        "succeeded": len(res["succeeded"]),
-        "failed": res["failed"],
-        "submit_errors": submit_errors,
-        "timed_out": res["timed_out"],
-        "state_file": str(state_path) if res["timed_out"] else None,
-    }, ensure_ascii=False, indent=2))
-    return 0 if ok else 1
+    with _state_lock(state_path):
+        state = _load_state(state_path, index_path, args.api_url)
+        preview = plan(state)
+        submitted, errors = _submit_jobs(args, preview["jobs"], state_path, state)
+        return _batch_result(
+            args, index_path, state_path, state, skipped=preview["skipped"],
+            blocked=preview["blocked"], submitted=submitted, submit_errors=errors,
+        )
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
     state_path = Path(args.state_path).expanduser().resolve()
     if not state_path.is_file():
         raise ApiError(f"State file not found: {state_path}")
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    index_path = Path(state["index_path"]).expanduser().resolve()
-    pending = state.get("pending_jobs") or []
-    res = _poll_jobs(
-        args.api_url,
-        index_path,
-        state_path,
-        pending,
-        timeout=args.timeout,
-        poll_interval=args.poll_interval,
-    )
-    ok = not res["failed"] and not res["timed_out"]
-    print(json.dumps({
-        "ok": ok,
-        "resumed": len(pending),
-        "succeeded": len(res["succeeded"]),
-        "failed": res["failed"],
-        "timed_out": res["timed_out"],
-        "state_file": str(state_path) if res["timed_out"] else None,
-    }, ensure_ascii=False, indent=2))
-    return 0 if ok else 1
+    with _state_lock(state_path):
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        index_path = Path(saved["index_path"]).expanduser().resolve()
+        state = _load_state(state_path, index_path, args.api_url)
+        args.wait = True
+        return _batch_result(args, index_path, state_path, state, resumed=len(state["pending_jobs"]))
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    state_path = Path(args.state_path).expanduser().resolve()
+    if not state_path.is_file():
+        raise ApiError(f"State file not found: {state_path}")
+    with _state_lock(state_path):
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        pair = (args.story_id, args.pipeline_id)
+        matches = [entry for entry in state.get("uncertain_jobs", []) if _pair(entry) == pair]
+        if len(matches) != 1 or any(_pair(entry) == pair for entry in state["pending_jobs"]):
+            raise ApiError("Expected one unresolved delivery with no pending job for this story and pipeline")
+        entry = matches[0]
+        if args.receipt:
+            receipt = json.loads(Path(args.receipt).expanduser().read_text(encoding="utf-8"))
+            if not _has_published_receipt(receipt) or not receipt.get("status"):
+                raise ApiError("The verified receipt needs a post_id or URL, plus the actual WordPress status")
+            _merge_publication_into_index(Path(state["index_path"]), entry, {
+                "pipeline_id": entry["pipeline_id"], "pipeline": entry["pipeline_name"],
+                "language": entry["language"], "language_code": entry["code"],
+                "post_id": receipt.get("post_id"), "url": receipt.get("url"),
+                "status": receipt["status"], "warnings": receipt.get("warnings", []),
+            })
+        state["uncertain_jobs"].remove(entry)
+        atomic_write_json(state_path, state)
+    print(json.dumps({"ok": True, "id": args.story_id, "pipeline_id": args.pipeline_id}))
+    return 0
 
 
 def main() -> int:
@@ -538,6 +625,14 @@ def main() -> int:
     res_p.add_argument("--timeout", type=float, default=1800.0)
     res_p.add_argument("--poll-interval", type=float, default=3.0)
 
+    fix_p = sub.add_parser("reconcile", help="Record the outcome of a manual delivery check")
+    fix_p.add_argument("state_path")
+    fix_p.add_argument("story_id")
+    fix_p.add_argument("pipeline_id")
+    outcome = fix_p.add_mutually_exclusive_group(required=True)
+    outcome.add_argument("--receipt", help="JSON receipt with WordPress status and an ID or URL")
+    outcome.add_argument("--confirmed-absent", action="store_true", help="Confirmed no job or WP post can still deliver")
+
     args = parser.parse_args()
     try:
         if args.command == "pipelines":
@@ -546,7 +641,9 @@ def main() -> int:
             return cmd_run_index(args)
         if args.command == "resume":
             return cmd_resume(args)
-    except ApiError as exc:
+        if args.command == "reconcile":
+            return cmd_reconcile(args)
+    except (ApiError, OSError, ValueError, KeyError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     return 0

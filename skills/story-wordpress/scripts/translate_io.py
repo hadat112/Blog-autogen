@@ -115,7 +115,7 @@ def cmd_assemble(inputs, source_path, manifest_path, language, output_path, imag
                 'format': fmt,
                 **media,
                 'source_url': str(src.get('source_url') or ''),
-                'review': {'complete': True, 'language': lang},
+                'review': {'complete': False, 'language': lang},
             }
             out = Path(output_path)
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -148,7 +148,7 @@ def cmd_assemble(inputs, source_path, manifest_path, language, output_path, imag
         'format': fmt,
         **media,
         'source_url': str(src.get('source_url') or ''),
-        'review': {'complete': True, 'language': lang},
+        'review': {'complete': False, 'language': lang},
     }
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

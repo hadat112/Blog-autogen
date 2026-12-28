@@ -50,9 +50,9 @@ For an article exceeding a single comfortable context (>3,500 words), pre-split 
 For multi-pipeline batches, optimize tokens with two patterns:
 
 1. **Strip wrapper boilerplate & merge metadata locally:** Run `python /installed/skill/scripts/translate_io.py extract source.json --output compact.json` (add `--chunk-size 60` for articles >3,500 words; chunk size is paragraph count). Subagents read only `compact.json` (`{"title","paragraphs"}`) and write `{"title","paragraphs"}` per target language—saving ~10–15% markup tokens and avoiding URL/HTML errors. Assemble and validate counts in one local step via `python /installed/skill/scripts/translate_io.py assemble tr.json --source source.json --manifest compact.manifest.json --language "<Language>" --output translated.json` (preserves `image_path` or `image_url`, or pass `--image-path` / `--image-url`).
-2. **Group 3–4 target languages per subagent (for ~2k–3k word articles):** Instead of spawning one subagent per language (which re-reads the full source and system prompt every time), assign 3–4 target languages to one `flash`/low-thinking subagent that writes 3–4 separate `{"title","paragraphs"}` files, cutting repeated input tokens by ~65–70%. Keep subagent prompts terse (source path, target languages, each pipeline's saved prompt—deduplicated when shared—output paths, and core fidelity rule).
+2. **Group targets when context permits:** If delegation is available, a lightweight agent can translate several languages from one read of the source. Use separate output files and the saved prompt for each target. Start with 3–4 languages for short inputs and reduce the group when the article or combined outputs are long. If a matching social caption also needs translation, share a glossary within each target language.
 
-Before publication, compare the full source with the assembled result: complete title/body, all groups/paragraphs in order, target language, consistent names/pronouns, no duplicated/missing ending or translator instructions. Word counts are a signal, not proof of completeness. The script cannot judge translation quality; it relies on the agent's real review.
+The assembler writes `review.complete:false`, including when it accepts a raw `content` field. Before publication, compare the full source with the assembled result: complete title/body, all groups/paragraphs in order, target language, consistent names/pronouns, no duplicated/missing ending or translator instructions. Word counts are a signal, not proof of completeness. The script cannot judge translation quality; it relies on the agent's real review.
 
 Write UTF-8 translated JSON using the article fields only:
 
@@ -60,7 +60,7 @@ Write UTF-8 translated JSON using the article fields only:
 {"title":"Název příběhu","content":"První odstavec.\n\nDruhý odstavec.","format":"text","image_url":"","source_url":"","review":{"complete":true,"language":"Czech"}}
 ```
 
-Set `review.language` to the pipeline's exact saved language value, not a guessed code. Set `complete:true` only after performing the review. Preserve `format:"html"` for translated HTML structure. Raw fetched source has no review marker and is not ready to publish. For manual image files substitute `"image_path":"/user/path/image.jpg"` for `image_url`.
+Use the pipeline’s exact saved language in `review.language`. After reviewing the assembled result, update `review.complete` to `true` in that JSON before publishing. Preserve `format:"html"` for translated HTML structure. Raw fetched source has no review marker and is not ready to publish. For manual image files substitute `"image_path":"/user/path/image.jpg"` for `image_url`.
 
 ## Publish once
 
