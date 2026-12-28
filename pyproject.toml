@@ -22,15 +22,16 @@ dependencies = [
     "numpy>=2.4.6",
     "opentelemetry-sdk>=1.46.1",
     "opentelemetry-exporter-otlp-proto-http>=1.46.1",
+    "mcp>=1.2.0",
+    "httpx>=0.27.0",
 ]
 
 [tool.setuptools.packages.find]
-include = ["app*", "studio_worker*"]
+include = ["app*", "studio_worker*", "mcp_server*"]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
     "pytest-mock",
     "responses",
-    "httpx",
 ]
